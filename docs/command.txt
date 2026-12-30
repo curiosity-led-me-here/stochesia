@@ -149,4 +149,4 @@ src/general_pathtracing.cpp \
 /tmp/stochesia_game_data.o \
 /tmp/stochesia_stock_intmaps.o \
 -Wl,-dead_strip \
--o bin/terrainengine && ./bin/terrainengine
+-o bin/terrainengine && ./bin/terrainengine 

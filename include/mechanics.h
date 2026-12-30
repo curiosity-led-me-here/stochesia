@@ -58,13 +58,15 @@ vector<sequence> battle(
     Mapmaker& map
 );
 
-void Heal(
+bool Heal(
     Entity& A,
     int invslot
 );
 
-void Heal(
+bool Heal(
     Entity& Caster,
     Entity& A,
     int id
 );
+
+bool weapon_affinity(Entity& selected_unit, Weapon weapon);

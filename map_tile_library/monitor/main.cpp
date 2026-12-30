@@ -55,5 +55,6 @@ int main()
     eirika_art.paint_red();
 
     fe_tiles::MapMonitor monitor(chapter, renderer);
+    monitor.set_cursor(eirika.location);
     monitor.run();
 }

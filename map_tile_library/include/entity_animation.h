@@ -75,6 +75,18 @@ public:
     // occupancy.
     void death();
 
+    // Animation-only resolved outcomes. None changes Entity, Guild, HP,
+    // inventory, occupancy or terrain. Tick until is_busy()==false, consume
+    // take_completed_effect(), then sync the caller's committed live units.
+    void heal(int hp_after, HealStyle style = HealStyle::Heal);
+    void warp(Cell from, Cell destination);
+    void rescue_into(Cell carrier, optional<UnitVisual> dismounted_visual = nullopt);
+    void drop_from(Cell carrier, Cell destination, optional<UnitVisual> dismounted_visual = nullopt);
+    void transfer(Cell from_carrier, Cell to_carrier, optional<UnitVisual> dismounted_visual = nullopt);
+    void enter(const vector<Cell>& approved_route); // edge or building; no spawning
+    void recruit(GuildColor new_color); // FE8's immediate palette switch
+    void trade_with(Entity& partner); // completion only; FE8 has no map trade FX
+
     Entity& entity() const;
 
 private:
@@ -137,6 +149,9 @@ public:
     void tick_60hz(bool advance_combat = true);
     bool is_busy() const;
     bool is_moving() const;
+    // The exact interpolated pose currently traversing a route. Frontends
+    // can follow it without knowing whether game logic is human- or AI-run.
+    optional<UnitPose> moving_unit_pose() const;
     bool is_presenting_combat() const;
     optional<CompletedMove> take_completed_move();
 
@@ -152,6 +167,8 @@ public:
     const optional<MissEffect>& miss_effect() const;
     const optional<HitEffect>& hit_effect() const;
     const vector<DeathEffect>& death_effects() const;
+    const optional<MapEffectFrame>& map_effect() const;
+    optional<CompletedMapEffect> take_completed_effect();
 
     // Read-only presentation state used by MapMonitor. It is deliberately
     // separate from Entity::turn: game logic remains the authority on turns.
@@ -179,11 +196,13 @@ private:
     const LogicRenderControl& control() const;
     void set_turn_greyscale(int entity_id, bool enabled);
     void stage_health_at_impact(const Entity& target, int hp_after);
+    void strike_with_health(const Entity& actor, const Entity& target, StrikeOutcome outcome, int hp_after);
     void require_dimensions(const RenderGrid& grid, const char* name) const;
     void apply_paint();
 
     // Values captured by your resolved battle(), then released only when its
     // corresponding visual strike reaches FE8's impact frame.
     unordered_map<int, int> staged_impact_hp_;
+    unordered_map<int, int> staged_heal_hp_;
 };
 }

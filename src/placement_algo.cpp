@@ -428,6 +428,22 @@ void setup_board(PieceSetConfig set, fe_tiles::AnimationRenderer& render, Enviro
     render.sync_units(env.units().live_units());
 }
 
+void setup_board(PieceSetConfig set, Environment& env, Environment::ConfigureEnv& config)
+{
+    set(env, config);
+    int unit_count = env.guilds[0].members.size();
+    vector<vector<vector<int>>> output_coord = run_piece_placement_algorithm(env, unit_count, 5);
+    for (int team=0; team < env.guilds.size(); team++)
+    {
+	for (int i=0; i < unit_count; i++)
+	{
+	    Entity& unit = *env.guilds[team].members[i];
+	    vector<int> loc = output_coord[team][i];
+	    config.configure_entity_location(unit, loc);
+	}
+    }
+}
+
 void setup_guild(Environment& env, Environment::ConfigureEnv& config, fe_tiles::AnimationRenderer& render, vector<string> names, vector<fe_tiles::GuildColor> colors)
 {
     if (names.size() != colors.size())
@@ -438,6 +454,18 @@ void setup_guild(Environment& env, Environment::ConfigureEnv& config, fe_tiles::
     {
 	config.add_guild(names[i], i+1);
 	render.set_guild_color(env.guilds[i], colors[i]);
+    }
+}
+
+void setup_guild(Environment& env, Environment::ConfigureEnv& config, vector<string> names, vector<fe_tiles::GuildColor> colors)
+{
+    if (names.size() != colors.size())
+    {
+	throw invalid_argument("names and colors should match!");
+    }
+    for (int i=0; i < names.size(); i++)
+    {
+	config.add_guild(names[i], i+1);
     }
 }
 

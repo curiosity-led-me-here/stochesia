@@ -32,9 +32,28 @@ const vector<Rank> TierInfo=
     {S, 251, 251},
 };
 
+// HEALHP = -1 means restore to full HP.
+const vector<Healer> HealingData =
+{
+    // Name,         ID,          CAT,      RNKEXP, HEALHP, DUR, MINRNG, MAXRNG
+    {"Vulnerary",    VULNERARY,   NONETYPE, 0,      0.2,     5,   0,     0},
+    {"Elixir",       ELIXIR,      NONETYPE, 0,      0.8,     5,   0,     0},
+    {"Restore",      RESTORE,     NONETYPE, 0,      1.0,     3,   0,     0},
+
+    {"Heal Staff",   HEAL,        STAFF,    1,      0.2,     20,  1,     1},
+    {"Mend Staff",   MEND,        STAFF,    31,     0.5,     10,  1,     1},
+    {"Relay Staff",  RELAY,       STAFF,    31,     0.3,     20,  1,     2},
+    
+};
+
 Weapon get_weapon(const vector<Weapon>& Armory, int id)
 {
     return findbyid(Armory, id);
+}
+
+Healer get_heal(const vector<Healer> HealingData, int id)
+{
+    return findbyid(HealingData, id);
 }
 
 void get_next_rank(WeaponLevelExp& x)

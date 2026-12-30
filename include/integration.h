@@ -17,15 +17,15 @@
 #include "maps.h"
 using namespace std;
 
-extern bool phase_done(Guild& team);
+bool phase_done(Guild& team);
 
-extern int all_dead(Guild& team);
+int all_dead(Guild& team);
 
-extern bool game_over(vector<Guild> guilds);
+bool game_over(vector<Guild> guilds);
 
-extern Guild survivor(vector<Guild> guilds);
+Guild survivor(vector<Guild> guilds);
 
-extern Command process_command(string name);
+Command process_command(string name);
 
 class Environment
 {
@@ -60,14 +60,5 @@ class Environment
 		Entity& configure_entity(Entity unit, int id, Guild& guild);
 		void configure_entity_location(Entity& out_unit, const vector<int> location);
 		void configure_render(Entity& unit, fe_tiles::AnimationRenderer& render, fe_tiles::UnitVisual);
-	    };
-	    class Game
-	    {
-		private:
-		    Environment& env;
-		    ConfigureEnv config;
-		public:
-		    Game(Environment& env);
-		    void start();
 	    };
 	};

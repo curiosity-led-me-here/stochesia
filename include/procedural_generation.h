@@ -14,6 +14,13 @@ struct Habitat
     vector<vector<int>> mountains;
     vector<vector<int>> forests;
     vector<vector<int>> bridges;
+    vector<vector<int>> CURATE_RIVER()
+        {
+            vector<vector<int>> out = river;
+            for (vector<vector<int>> ext : river_extension)
+                out.insert(out.end(), ext.begin(), ext.end());
+            return out;
+        }
 };
 
 enum habitat
@@ -202,7 +209,7 @@ public:
 
     // BRIDGE
     bool bridgable(vector<vector<int>> validation_pair, vector<int> river_tile, vector<vector<int>> mainstream);
-    vector<vector<int>> bridgable(vector<vector<int>> river);
+    vector<vector<int>> bridgable(vector<vector<int>> river, const vector<vector<int>>& bridges);
     vector<vector<int>> get_path(vector<int> current, vector<int> target, int MOV);
     void build_bridge(const vector<vector<int>>& river, const vector<int>& point, int MOV);
 
@@ -238,8 +245,15 @@ public:
     BoardState EvalBoard(Assets& asset, vector<vector<int>>& cost_grid, int MOV);
     bool ValidateIsolation(const vector<vector<int>>& grid);
     bool ValidateBalance(const vector<double>& scores);
-    vector<double> AnalyseBoard(BoardState& board, int MOV);
+    tuple<double, vector<double>> AnalyseBoard(BoardState& board, int MOV);
     void Push(Assets& asset, int MOV);
+    double unfairness_coefficient(double accessibility, const vector<double>& scores, const double alpha, const double beta);
+    double calculate_unfco(BoardState& board, int MOV, double alpha, double beta);
+
+    // GENERATION ASSETS
     Assets GenerateRiverSystem(Assets& asset, int MOV);
-    Assets Generate(Assets& asset, int MOV);
+    Assets GenerateBridgeSystem(Assets& asset, int MOV, double alpha, double beta);
+    void commit_bridge(const vector<vector<int>>& full_river, const vector<int>& bridge, Assets& asset, int MOV);
+    
+    Assets Generate(Assets& asset, int MOV, double alpha, double beta);
 };

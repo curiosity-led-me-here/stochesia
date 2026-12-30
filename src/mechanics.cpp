@@ -17,6 +17,12 @@ bool random_binary(double probability, int seed)
     return distribution(generator);
 }
 
+template <typename T>
+extern bool if_in_(vector<T> in, T lookup)
+{
+    for (T i : in) { if (i == lookup) { return true; } }
+    return false;
+}
 
 vector<vector<int>> WeaponTriangle
 {
@@ -30,6 +36,46 @@ vector<vector<int>> WeaponTriangle
     { 0,  0,  0,  0, -1,  1,  0,  0 }, // DARK
     { 0,  0,  0,  0,  0,  0,  0,  0 }, // STAFF
 };
+
+
+vector<vector<int>> Ench_Triangle
+{
+// An  Li  Da, None
+    {0, -1,  1, 0}, // ANIMA
+    {1,  0, -1, 0}, // LIGHT
+    {1,  1,  0, 0}, // DARK
+    {1, 1, 1, 0} // NONE
+};
+
+vector<vector<int>> Effectiveness
+{
+  //  Q  Pa  AK  Pi  Sn  Th  Pe  So  Do  Ki   
+    { 0,  0,  0,  0,  0,  0,  0,  0,  1,  1 }, // QUEEN,       
+    { 0,  0,  0,  0,  0,  0,  0,  0,  1,  1 }, // PALADIN,     
+    {-1, -1,  0, -1, -1, -1, -1, -1,  0,  0 }, // ARMOURKNIGHT,
+    { 0,  0,  0,  0,  0,  0,  0,  0,  0,  0 }, // PIRATE,      
+    { 0,  0,  0,  0,  0,  0, -1,  0,  0,  0 }, // SNIPER,      
+    { 0,  0,  0,  0,  0,  0,  0,  0,  0,  0 }, // THIEF,       
+    { 0,  0,  0,  0,  1,  0,  0,  0,  0,  0 }, // PEGASUS,     
+    { 0,  0,  0,  0,  0,  0,  0,  0,  0,  0 }, // SOLDIER,     
+    {-1, -1,  0,  0,  0,  0,  0,  0,  0,  0 }, // DOC,         
+    {-1, -1,  0,  0,  0,  0,  0,  0,  0,  0 }, // KING         
+};
+
+vector<Enchantment> convert_res(WeaponAffinity X)
+{
+    vector<Enchantment> out;
+    for (WeaponCategory type : X.UsableWeapons)
+    {
+        if (!if_in_(out, ench_ANIMA) && type == ANIMA)
+            out.push_back(ench_ANIMA);
+        if (!if_in_(out, ench_LIGHT) && type == LIGHT)
+            out.push_back(ench_LIGHT);
+        if (!if_in_(out, ench_DARK) && type == DARK)
+            out.push_back(ench_DARK);
+    }
+    return out;
+}
 
 vector<int> WeaponTriangleAdv(const Weapon& A, const Weapon& B)
 {
@@ -56,22 +102,16 @@ int get_ATK_SPD(const Stats& As, const Weapon& Aw)
     return ATK_SPD;
 }
 
+bool is_magic_weapon(WeaponCategory cat) { return (cat == ANIMA || cat == LIGHT || cat == DARK); }
+
 bool usability(const Weapon& Aw, const Entity& A, const Entity& B, Mapmaker& map) // Weapon rank <-> Entity rank
 {
-    bool out = false;
-    for (WeaponCategory cat : A.type.UsableWeapons)
+    vector<vector<int>> attack_path = map.standing_attack_range(A, Aw.MINRG, Aw.MAXRG);
+    if(attack_path[B.location[1]][B.location[0]] == 1)
     {
-	if (cat == Aw.CAT)
-	{
-	    vector<vector<int>> attack_path = map.standing_attack_range(A, Aw);
-	    if(attack_path[B.location[1]][B.location[0]] == 1)
-	    {
-		out = true;
-		return out;
-	    }
-	}
+        return true;
     }
-    return out;
+    return false;
 }
 
 
@@ -123,12 +163,18 @@ CombatInfo info(const Entity& A,const Entity& B, Mapmaker& map)
 
     const int STR = magical ? As.MAG : As.STR;
     const int DEF = magical ? Bs.RES : Bs.DEF;
+    vector<Enchantment> B_res = convert_res(B.type);
+    int ENCH_RES_WTA = 0;
+    for (const Enchantment en : B_res) { ENCH_RES_WTA += Ench_Triangle[en][Aw.enchantment]; }
+    double alpha = 0.5;
+    const double MULT = alpha * static_cast<double>(WTA[0] + ENCH_RES_WTA + Effectiveness[B.unitclass][A.unitclass]);
+    const double AFF = (if_in_(A.type.UsableWeapons, Aw.CAT)) ? 1.0 : 0.5;
     
-    // CALCULAIONS:
+    // CALCULATIONS:
     
     int AVD = (Bs.SPD * 2) + Bs.LUC + terrain::get(B.terrain_id).avoid_bonus; // Bonus to add later
     int HIT = (As.SKL * 2) + (0.5 * As.LUC) - AVD + Aw.HIT + WTA[1]; // Bonus to add later
-    int EFF_W_MT = (Aw.MT + WTA[0])*1; // effectiveness (*2) pending
+    int EFF_W_MT = (Aw.MT + WTA[0])*(1 + MULT)*AFF; // effectiveness (*2) pending
     int MT = STR + EFF_W_MT - (DEF + terrain::get(B.terrain_id).defense_bonus); // Bonus pending
     int CRIT_EVADE_B = Bs.LUC + 0; // Bonus pending
     int CRIT = Aw.CRIT + (0.5 * As.SKL) - CRIT_EVADE_B + 0; // Bonus pending
@@ -293,49 +339,67 @@ vector<sequence> battle(Entity& actor, Entity& defender, Mapmaker& map)
     // if(doubles) --> if(hits) --> if(crits) --> (B.Hp - (A.MT*(1 || 3)*(1 || 2))) && (Aw.DUR - (1 || 2)) && (A.Hp - (B.MT*(1 || 3)*(1 || 2))) && (Bw.DUR - (1 || 2))
 }
 
-/*
 
-void Heal(Entity& A, const int invslot)
+bool Heal(Entity& A, const int invslot)
 {
-    int item = A.inventory.slot[invslot].ID;
-    Healer elixir = get_heal(HealingData, item);
+    int id = A.inventory.slot[invslot].ID;
+    Healer elixir = get_heal(HealingData, id);
+    if (A.inventory.slot[invslot].usesRemaining == 0) { return false; }
     if (elixir.CAT == STAFF)
     {
 	throw invalid_argument("Use Heal(Entity& Caster, Entity& A, const int id) instead");
     }
-    if  (elixir.HEALHP == -1)
+
+    A.stats.HP += ceil(elixir.HEALHP * A.ogstats.HP);
+    if (A.stats.HP > A.ogstats.HP)
     {
-	A.stats.HP = A.ogstats.HP;
+        A.stats.HP = A.ogstats.HP;
     }
-    else
-    {
-	A.stats.HP += elixir.HEALHP;
-	if (A.stats.HP > A.ogstats.HP)
-	{
-	    A.stats.HP = A.ogstats.HP;
-	}
-    }
+    
     A.inventory.slot[invslot].usesRemaining --;
+    if (A.inventory.slot[invslot].usesRemaining == 0)
+    {
+        A.inventory.slot[invslot].ID = NO_ITEM;
+        A.inventory.slot[invslot].usesRemaining = 0;
+    }
+    return true;
 }
 
-void Heal(Entity& Caster, Entity& A, const int id)
+bool Heal(Entity& Caster, Entity& A, const int invslot)
 {
+    int id = Caster.inventory.slot[invslot].ID;
     Healer staff = get_heal(HealingData, id);
+    if (Caster.inventory.slot[invslot].usesRemaining == 0) { return false; }
     if (staff.CAT == NONETYPE)
     {
 	Heal(A, id);
     }
-    A.stats.HP += staff.HEALHP;
+    A.stats.HP += ceil(staff.HEALHP * A.ogstats.HP);
     if (A.stats.HP > A.ogstats.HP)
     {
 	A.stats.HP = A.ogstats.HP;
     }
-    Caster.inventory.slot[Caster.inventory.EquippedSlot].usesRemaining --;
-    if (Caster.inventory.slot[Caster.inventory.EquippedSlot].usesRemaining == 0)
+    Caster.inventory.slot[invslot].usesRemaining --;
+    if (Caster.inventory.slot[invslot].usesRemaining == 0)
     {
-	Caster.inventory.slot[Caster.inventory.EquippedSlot].ID = NO_ITEM;
-	Caster.inventory.slot[Caster.inventory.EquippedSlot].usesRemaining = 0;
+	Caster.inventory.slot[invslot].ID = NO_ITEM;
+	Caster.inventory.slot[invslot].usesRemaining = 0;
     }
+    return true;
 }
 
+/*
+bool weapon_affinity(Entity& selected_unit, Weapon weapon)
+{
+    bool out = false;
+    for (WeaponCategory cat : selected_unit.type.UsableWeapons)
+    {
+        if (cat == weapon.CAT)
+        {
+            out = true;
+            return out;
+        }
+    }
+    return out;
+}
 */

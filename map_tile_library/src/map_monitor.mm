@@ -14,6 +14,8 @@
 #include <vector>
 
 #include "map_monitor.h"
+#include "map_camera.h"
+#include "map_effect_pixels.h"
 #include "map_tile_library.h"
 #include "fe8_unit_visuals.h"
 #include "game_data.h"
@@ -366,7 +368,7 @@ uint32_t palette_key(const fe_tiles::GuildColor& color)
            (color.rgb & 0x00FFFFFF);
 }
 
-NSImage* white_sprite(NSImage* source)
+NSImage* white_sprite(NSImage* source, double amount = 1.0)
 {
     NSRect proposed = NSMakeRect(0.0, 0.0, source.size.width, source.size.height);
     CGImageRef image = [source CGImageForProposedRect:&proposed context:nil hints:nil];
@@ -394,7 +396,12 @@ NSImage* white_sprite(NSImage* source)
         uint8_t* rgba = pixels.data() + index * 4;
         if (rgba[3] != 0)
         {
-            rgba[0] = rgba[1] = rgba[2] = 255;
+            for (int channel = 0; channel < 3; ++channel)
+            {
+                const int value = rgba[channel] >> 3;
+                const int mixed = clamp(static_cast<int>(31 - (31 - value) * (1.0 - amount)), 0, 31);
+                rgba[channel] = (mixed << 3) | (mixed >> 2);
+            }
         }
     }
     CGImageRef white = CGBitmapContextCreateImage(context);
@@ -451,30 +458,38 @@ NSImage* greyscale_sprite(NSImage* source)
     return result;
 }
 
-NSImage* canvas_image(const fe_tiles::TileCanvas& canvas)
+NSImage* rgba_image(const vector<uint8_t>& pixels, int width, int height, bool black = false)
 {
-    unsigned char* pixels = const_cast<unsigned char*>(canvas.rgba().data());
     NSBitmapImageRep* representation = [[NSBitmapImageRep alloc]
-        initWithBitmapDataPlanes:&pixels
-        pixelsWide:canvas.pixel_width()
-        pixelsHigh:canvas.pixel_height()
+        initWithBitmapDataPlanes:nullptr
+        pixelsWide:width
+        pixelsHigh:height
         bitsPerSample:8
         samplesPerPixel:4
         hasAlpha:YES
         isPlanar:NO
         colorSpaceName:NSDeviceRGBColorSpace
         bitmapFormat:NSBitmapFormatThirtyTwoBitBigEndian
-        bytesPerRow:canvas.pixel_width() * 4
+        bytesPerRow:width * 4
         bitsPerPixel:32];
     if (representation == nil)
     {
         return nil;
     }
-    NSImage* image = [[NSImage alloc] initWithSize:NSMakeSize(
-        canvas.pixel_width(), canvas.pixel_height()
-    )];
+    std::copy(pixels.begin(), pixels.end(), representation.bitmapData);
+    if (black)
+        for (int i = 0; i < width*height; ++i)
+            for (int c = 0; c < 3; ++c) representation.bitmapData[i*4+c] = 0;
+    NSImage* image = [[NSImage alloc] initWithSize:NSMakeSize(width, height)];
     [image addRepresentation:representation];
     return image;
+}
+
+NSImage* canvas_image(const fe_tiles::TileCanvas& canvas)
+{
+    // Own these pixels: terrain crossfades retain the old image after its
+    // TileCanvas is replaced. A borrowed bitmap plane would be dangling.
+    return rgba_image(canvas.rgba(), canvas.pixel_width(), canvas.pixel_height());
 }
 
 void draw_text(NSString* text, NSPoint origin, NSFont* font, NSColor* color)
@@ -619,15 +634,18 @@ struct MapMonitor::Impl
     Options options;
     unique_ptr<TileCanvas> canvas;
     NSImage* image = nil;
+    NSImage* previous_map_image = nil;
+    int map_change_tick = 17;
     // Literal 32x8 FE8 map-animation glyph extracted from Img_MapAnimMISS.
     // It is independent of a unit sheet or team palette.
-    NSImage* miss_image = nil;
     NSWindow* window = nil;
     NSView* view = nil;
     NSTimer* timer = nil;
     function<void(char)> key_callback;
     function<void()> frame_callback;
     optional<pair<int, int>> cursor;
+    detail::MapCamera camera;
+    detail::MapZoom zoom;
     vector<vector<pair<int, int>>> route_arrows;
     optional<BattleForecast> battle_forecast;
     optional<InventoryPanel> inventory;
@@ -658,8 +676,36 @@ struct MapMonitor::Impl
     Impl(maps::MapRecipe next_recipe, AnimationRenderer& next_renderer, Options next_options)
         : recipe(std::move(next_recipe)), renderer(&next_renderer), options(std::move(next_options))
     {
+        configure_camera();
         rebuild_canvas();
         load_unit_sheets();
+    }
+
+    void configure_camera()
+    {
+        camera.configure(
+            recipe.columns(), recipe.rows(),
+            options.viewport_columns, options.viewport_rows,
+            options.camera_edge_padding,
+            options.camera_stride_tiles_per_frame
+        );
+    }
+
+    void update_camera_target()
+    {
+        if (options.follow_moving_unit)
+        {
+            const optional<UnitPose> moving = renderer->moving_unit_pose();
+            if (moving.has_value())
+            {
+                camera.center_on(moving->x, moving->y);
+                return;
+            }
+        }
+        if (cursor.has_value())
+        {
+            camera.reveal(cursor->first, cursor->second);
+        }
     }
 
     void require_compatible(const maps::MapRecipe& candidate) const
@@ -719,15 +765,6 @@ struct MapMonitor::Impl
         greyscale_wait_sheets = [[NSMutableDictionary alloc] init];
         item_icons = [[NSMutableDictionary alloc] init];
         opaque_tops = [[NSMutableDictionary alloc] init];
-        miss_image = load_image(fe8_asset_path(
-            options.library_root, "graphics/mapanim/miss.png"
-        ));
-        if (miss_image == nil)
-        {
-            throw runtime_error(
-                "MapMonitor could not load the FE8 MISS map-animation glyph."
-            );
-        }
 
         // Stochesia Pixel UI is rendered from the custom bitmap glyphs in
         // draw_fe8_bitmap_text. These are tone markers, not glyph atlases.
@@ -784,18 +821,19 @@ struct MapMonitor::Impl
         return coloured;
     }
 
-    NSImage* white_sheet_for(UnitVisual visual, const GuildColor& color)
+    NSImage* white_sheet_for(UnitVisual visual, const GuildColor& color, double amount = 1.0)
     {
         const UnitVisualInfo& info = unit_visual_info(visual);
         const string visual_name(info.key);
         NSString* visual_key = [NSString stringWithUTF8String:visual_name.c_str()];
-        NSString* key = [NSString stringWithFormat:@"%u:%@", palette_key(color), visual_key];
+        NSString* key = [NSString stringWithFormat:@"%u:%@:%d", palette_key(color), visual_key,
+                         static_cast<int>(round(amount * 160))];
         NSImage* existing = white_sheets[key];
         if (existing != nil)
         {
             return existing;
         }
-        NSImage* white = white_sprite(sheet_for(visual, color));
+        NSImage* white = white_sprite(sheet_for(visual, color), amount);
         if (white != nil)
         {
             white_sheets[key] = white;
@@ -1113,8 +1151,12 @@ static void draw_route_destination(NSRect cell, NSColor* color)
 @interface FE8MapMonitorView : NSView
 {
     void* _state;
+    // `_board` is the clipped on-screen viewport; `_map` is the complete
+    // world rectangle translated behind it by the tile-space camera.
     NSRect _board;
+    NSRect _map;
     CGFloat _cell_pixels;
+    CGFloat _base_cell_pixels;
 }
 - (instancetype)initWithFrame:(NSRect)frame state:(void*)state;
 @end
@@ -1132,9 +1174,8 @@ static void draw_route_destination(NSRect cell, NSColor* color)
 
 - (BOOL)isFlipped { return YES; }
 
-// A plain NSView does not accept keyboard focus unless it opts in. The monitor
-// deliberately keeps all input in the normal C++ callback registered through
-// MapMonitor::on_key().
+// A plain NSView does not accept keyboard focus unless it opts in. Zoom keys
+// belong to this view; other input reaches MapMonitor::on_key().
 - (BOOL)acceptsFirstResponder { return YES; }
 
 - (BOOL)becomeFirstResponder { return YES; }
@@ -1143,7 +1184,7 @@ static void draw_route_destination(NSRect cell, NSColor* color)
 {
     auto* state = static_cast<fe_tiles::MapMonitor::Impl*>(_state);
     NSString* characters = event.charactersIgnoringModifiers;
-    if (characters.length == 0 || !state->key_callback)
+    if (characters.length == 0)
     {
         return;
     }
@@ -1151,7 +1192,16 @@ static void draw_route_destination(NSRect cell, NSColor* color)
     const unichar key = [characters characterAtIndex:0];
     if (key <= 0x7F)
     {
-        state->key_callback(static_cast<char>(key));
+        const char ascii = static_cast<char>(key);
+        const bool plain_key = (event.modifierFlags &
+            (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption)) == 0;
+        if (plain_key && state->zoom.handle_key(ascii))
+        {
+            [self setNeedsDisplay:YES];
+            return;
+        }
+        if (!state->key_callback) return;
+        state->key_callback(ascii);
         [self setNeedsDisplay:YES];
     }
 }
@@ -1164,25 +1214,49 @@ static void draw_route_destination(NSRect cell, NSColor* color)
     );
     const CGFloat available_height = max<CGFloat>(1.0, self.bounds.size.height - 2.0 * kMargin);
     const CGFloat fitted_cell = floor(min(
-        available_width / state->recipe.columns(), available_height / state->recipe.rows()
+        available_width / state->camera.visible_columns(),
+        available_height / state->camera.visible_rows()
     ));
     // FE8 terrain is 16x16 and its MU cells are 32x32. Snapping the display
     // cell to a 16-pixel multiple means terrain, 32px unit sprites, hit
     // flashes, and one-pixel lunges all receive an integer scale.
-    _cell_pixels = fitted_cell >= 16.0
+    _base_cell_pixels = fitted_cell >= 16.0
         ? floor(fitted_cell / 16.0) * 16.0
         : max<CGFloat>(1.0, fitted_cell);
-    const CGFloat board_width = _cell_pixels * state->recipe.columns();
-    const CGFloat board_height = _cell_pixels * state->recipe.rows();
+    const CGFloat board_width = _base_cell_pixels * state->camera.visible_columns();
+    const CGFloat board_height = _base_cell_pixels * state->camera.visible_rows();
     _board = NSMakeRect(kMargin, kMargin + (available_height - board_height) * 0.5,
                         board_width, board_height);
+    _cell_pixels = _base_cell_pixels * state->zoom.scale();
+    const auto map_origin = [&](double pan, int map_extent, CGFloat board_extent) -> CGFloat
+    {
+        const double scaled_extent = map_extent * _cell_pixels;
+        if (scaled_extent <= board_extent)
+            return (board_extent - scaled_extent) * 0.5;
+        const double focus = pan + board_extent / (2.0 * _base_cell_pixels);
+        const double visible = board_extent / _cell_pixels;
+        const double first_tile = clamp(focus - visible*0.5, 0.0,
+                                        map_extent - visible);
+        return -first_tile * _cell_pixels;
+    };
+    _map = NSMakeRect(
+        NSMinX(_board) + map_origin(state->camera.x(), state->recipe.columns(), board_width),
+        NSMinY(_board) + map_origin(state->camera.y(), state->recipe.rows(), board_height),
+        _cell_pixels * state->recipe.columns(),
+        _cell_pixels * state->recipe.rows()
+    );
 }
 
 - (void)drawUnit:(const fe_tiles::UnitPose&)pose white:(BOOL)white
 {
+    [self drawUnit:pose whiten:(white ? 1.0 : 0.0) opacity:1.0 additive:NO];
+}
+
+- (void)drawUnit:(const fe_tiles::UnitPose&)pose whiten:(double)white opacity:(double)opacity additive:(BOOL)additive
+{
     auto* state = static_cast<fe_tiles::MapMonitor::Impl*>(_state);
     const bool greyscale = !white && state->renderer->turn_greyscale_enabled(pose.entity_id);
-    NSImage* sheet = white ? state->white_sheet_for(pose.visual, pose.color)
+    NSImage* sheet = white ? state->white_sheet_for(pose.visual, pose.color, white)
                    : greyscale ? state->greyscale_sheet_for(pose.visual, pose.color)
                                : state->sheet_for(pose.visual, pose.color);
     if (sheet == nil)
@@ -1192,8 +1266,8 @@ static void draw_route_destination(NSRect cell, NSColor* color)
 
     const CGFloat canvas_size = _cell_pixels * state->options.unit_canvas_in_tiles;
     const NSRect destination = NSMakeRect(
-        NSMinX(_board) + (pose.x + 0.5) * _cell_pixels - canvas_size * 0.5,
-        NSMinY(_board) + (pose.y + 1.0) * _cell_pixels - canvas_size,
+        NSMinX(_map) + (pose.x + 0.5) * _cell_pixels - canvas_size * 0.5,
+        NSMinY(_map) + (pose.y + 1.0) * _cell_pixels - canvas_size,
         canvas_size, canvas_size
     );
     const NSRect source = NSMakeRect(
@@ -1211,8 +1285,8 @@ static void draw_route_destination(NSRect cell, NSColor* color)
     }
     [sheet drawInRect:destination
               fromRect:source
-             operation:NSCompositingOperationSourceOver
-              fraction:1.0
+             operation:additive ? NSCompositingOperationPlusLighter : NSCompositingOperationSourceOver
+              fraction:opacity
         respectFlipped:YES
                  hints:nil];
     [NSGraphicsContext restoreGraphicsState];
@@ -1242,8 +1316,8 @@ static void draw_route_destination(NSRect cell, NSColor* color)
     const CGFloat destination_width = _cell_pixels * source_width / 16.0;
     const CGFloat destination_height = _cell_pixels * source_height / 16.0;
     const NSRect destination = NSMakeRect(
-        NSMinX(_board) + (pose.x + 0.5) * _cell_pixels - destination_width * 0.5,
-        NSMinY(_board) + (pose.y + 1.0) * _cell_pixels - destination_height,
+        NSMinX(_map) + (pose.x + 0.5) * _cell_pixels - destination_width * 0.5,
+        NSMinY(_map) + (pose.y + 1.0) * _cell_pixels - destination_height,
         destination_width, destination_height
     );
     const NSRect source = NSMakeRect(
@@ -1295,7 +1369,7 @@ static void draw_route_destination(NSRect cell, NSColor* color)
         {
             const CGFloat source_height = sheet.size.height / 3.0;
             const CGFloat destination_height = _cell_pixels * source_height / 16.0;
-            const CGFloat sprite_top = NSMinY(_board) +
+            const CGFloat sprite_top = NSMinY(_map) +
                 (health.y + 1.0) * _cell_pixels - destination_height;
             art_top = sprite_top + state->wait_opaque_top(
                 health.visual, health.color, frame
@@ -1306,13 +1380,13 @@ static void draw_route_destination(NSRect cell, NSColor* color)
     if (art_top == 0.0)
     {
         const CGFloat canvas_size = _cell_pixels * state->options.unit_canvas_in_tiles;
-        const CGFloat sprite_top = NSMinY(_board) +
+        const CGFloat sprite_top = NSMinY(_map) +
             (health.y + 1.0) * _cell_pixels - canvas_size;
         art_top = sprite_top + state->opaque_top(
             health.visual, health.color, health.sheet_cell
         ) * canvas_size / 32.0;
     }
-    const CGFloat x = NSMinX(_board) + (health.x + 0.5) * _cell_pixels - outline_width * 0.5;
+    const CGFloat x = NSMinX(_map) + (health.x + 0.5) * _cell_pixels - outline_width * 0.5;
     const CGFloat y = art_top - outline_height - pixel;
     const NSRect outline = NSMakeRect(x, y, outline_width, outline_height);
     const NSRect background = NSMakeRect(x + 2.0 * pixel, y + pixel,
@@ -1361,36 +1435,45 @@ static void draw_route_destination(NSRect cell, NSColor* color)
 
     const auto& active_hit = state->renderer->hit_effect();
     const bool critical_background_shake = active_hit.has_value() &&
-        active_hit->critical && active_hit->tick >= 1 &&
-        active_hit->tick <= static_cast<int>(active_hit->background_shake.size());
+        active_hit->critical && active_hit->tick >= 0 &&
+        active_hit->tick < static_cast<int>(active_hit->background_shake.size());
     const bool critical_sprite_shake = active_hit.has_value() &&
         active_hit->critical && active_hit->tick >= 12 && active_hit->tick < 24;
     const CGFloat source_pixel = _cell_pixels / 16.0;
     const CGFloat sprite_shake_x = critical_sprite_shake
-        ? ((active_hit->tick - 12) & 1 ? -3.0 : 2.0) * source_pixel / _cell_pixels
+        ? active_hit->shake_x() * source_pixel / _cell_pixels
         : 0.0;
 
     // NewBG0Shaker runs for 16 frames at critical impact. It offsets map
     // backgrounds only; map units, the cursor, and the UI are separate GBA
     // layers. Our terrain image is the corresponding map background.
+    // Every world layer is clipped to the camera patch. UI and phase effects
+    // are drawn after this state is restored and remain viewport-relative.
     [NSGraphicsContext saveGraphicsState];
     CGContextClipToRect([[NSGraphicsContext currentContext] CGContext], NSRectToCGRect(_board));
+    [NSGraphicsContext saveGraphicsState];
     if (critical_background_shake)
     {
         const array<int, 2>& offset = active_hit->background_shake[
-            static_cast<size_t>(active_hit->tick - 1)
+            static_cast<size_t>(active_hit->tick)
         ];
         NSAffineTransform* transform = [NSAffineTransform transform];
         [transform translateXBy:offset[0] * source_pixel yBy:offset[1] * source_pixel];
         [transform concat];
     }
     [[NSGraphicsContext currentContext] setImageInterpolation:NSImageInterpolationNone];
-    [state->image drawInRect:_board
+    [state->image drawInRect:_map
                     fromRect:NSMakeRect(0, 0, state->image.size.width, state->image.size.height)
                    operation:NSCompositingOperationSourceOver
                     fraction:1.0
               respectFlipped:YES
                        hints:nil];
+    if (state->previous_map_image != nil)
+        [state->previous_map_image drawInRect:_map
+            fromRect:NSMakeRect(0, 0, state->previous_map_image.size.width, state->previous_map_image.size.height)
+            operation:NSCompositingOperationSourceOver
+            fraction:clamp((16.0-state->map_change_tick)/16.0, 0.0, 1.0)
+            respectFlipped:YES hints:nil];
     [NSGraphicsContext restoreGraphicsState];
 
     const fe_tiles::RenderGrid& blue = state->renderer->blue_tiles();
@@ -1406,8 +1489,8 @@ static void draw_route_destination(NSRect cell, NSColor* color)
                 continue;
             }
             const NSRect cell = NSMakeRect(
-                NSMinX(_board) + x * _cell_pixels,
-                NSMinY(_board) + y * _cell_pixels,
+                NSMinX(_map) + x * _cell_pixels,
+                NSMinY(_map) + y * _cell_pixels,
                 _cell_pixels, _cell_pixels
             );
             if (movement)
@@ -1433,8 +1516,8 @@ static void draw_route_destination(NSRect cell, NSColor* color)
         {
             const auto [x, y] = route[index];
             const NSRect cell = NSMakeRect(
-                NSMinX(_board) + x * _cell_pixels,
-                NSMinY(_board) + y * _cell_pixels,
+                NSMinX(_map) + x * _cell_pixels,
+                NSMinY(_map) + y * _cell_pixels,
                 _cell_pixels, _cell_pixels
             );
 
@@ -1478,7 +1561,16 @@ static void draw_route_destination(NSRect cell, NSColor* color)
         // Away from the cursor FE8 uses the small, three-frame SMS wait
         // artwork. Cursor-over-unit and every active presentation retain the
         // existing full 32x32 selected/moving MU animation.
-        if (stationary && !hovered && !state->renderer->is_busy() &&
+        const auto& map_effect = state->renderer->map_effect();
+        if (map_effect && pose.entity_id == map_effect->pose.entity_id && map_effect->white > 0)
+        {
+            [self drawUnit:display_pose whiten:map_effect->white opacity:1.0 additive:NO];
+        }
+        else if (active_hit && pose.entity_id == active_hit->pose.entity_id)
+        {
+            [self drawUnit:display_pose whiten:active_hit->white_amount() opacity:1.0 additive:NO];
+        }
+        else if (stationary && !hovered && !state->renderer->is_busy() &&
             display_pose.sheet_cell >= 12)
         {
             [self drawWaitingUnit:display_pose];
@@ -1486,6 +1578,24 @@ static void draw_route_destination(NSRect cell, NSColor* color)
         else
         {
             [self drawUnit:display_pose white:NO];
+        }
+    }
+    if (const auto& effect = state->renderer->map_effect())
+    {
+        for (const auto& stamp : fe_tiles::map_effect_stamps(*effect))
+        {
+            const NSRect rect = NSMakeRect(NSMinX(_map) + stamp.x*_cell_pixels,
+                NSMinY(_map) + stamp.y*_cell_pixels,
+                stamp.width*source_pixel, stamp.height*source_pixel);
+            const NSRect src = NSMakeRect(0, 0, stamp.width, stamp.height);
+            // Two passes implement the GBA's independent EVA/EVB coefficients.
+            if (stamp.evb < 16)
+                [rgba_image(stamp.rgba, stamp.width, stamp.height, true)
+                    drawInRect:rect fromRect:src operation:NSCompositingOperationSourceOver
+                    fraction:(16-stamp.evb)/16.0 respectFlipped:YES hints:nil];
+            [rgba_image(stamp.rgba, stamp.width, stamp.height)
+                drawInRect:rect fromRect:src operation:NSCompositingOperationPlusLighter
+                fraction:stamp.eva/16.0 respectFlipped:YES hints:nil];
         }
     }
     for (const fe_tiles::HealthBar& health : state->renderer->health_bars())
@@ -1501,9 +1611,9 @@ static void draw_route_destination(NSRect cell, NSColor* color)
     {
         const int x = state->cursor->first;
         const int y = state->cursor->second;
-        const bool wide = static_cast<int>(floor(
+        const bool wide = fmod(floor(
             [[NSDate date] timeIntervalSinceReferenceDate] * 5.0
-        )) % 2 == 0;
+        ), 2.0) == 0.0;
         // Four independent 4x4 pixel L glyphs. Keeping the arms below half
         // a tile is essential: 8px arms meet in the middle and become a
         // plain rectangle instead of four visible cursor corners.
@@ -1514,10 +1624,10 @@ static void draw_route_destination(NSRect cell, NSColor* color)
         // on the inside of that same cell corner. This is a distinct 4px
         // jump between four detached corner glyphs.
         const CGFloat edge_offset = wide ? corner : 0.0;
-        const CGFloat left = NSMinX(_board) + x * _cell_pixels - edge_offset;
-        const CGFloat top = NSMinY(_board) + y * _cell_pixels - edge_offset;
-        const CGFloat right = NSMinX(_board) + (x + 1) * _cell_pixels + edge_offset;
-        const CGFloat bottom = NSMinY(_board) + (y + 1) * _cell_pixels + edge_offset;
+        const CGFloat left = NSMinX(_map) + x * _cell_pixels - edge_offset;
+        const CGFloat top = NSMinY(_map) + y * _cell_pixels - edge_offset;
+        const CGFloat right = NSMinX(_map) + (x + 1) * _cell_pixels + edge_offset;
+        const CGFloat bottom = NSMinY(_map) + (y + 1) * _cell_pixels + edge_offset;
 
         // Dark one-pixel shadow first, then FE's bright white cursor.
         for (const CGFloat shadow : {stroke, 0.0})
@@ -1548,102 +1658,28 @@ static void draw_route_destination(NSRect cell, NSColor* color)
         }
     }
 
-    if (const auto& hit = state->renderer->hit_effect(); hit.has_value())
-    {
-        // MoveUnitCritFlash calls its faded/regular palette routines at
-        // ROM-script ticks 1, 3, 6, 8, and 11. At tick 12 it starts FE8's
-        // 21-tick palette fade-back while MU_CritFlash_SpriteShakeLoop moves
-        // the actual target MU by +2, -3 source pixels for 12 frames.
-        CGFloat opacity = 0.0;
-        if (hit->critical)
-        {
-            const int tick = hit->tick;
-            if ((tick >= 1 && tick <= 2) || (tick >= 6 && tick <= 7) || tick == 11)
-            {
-                opacity = 1.0;
-            }
-            else if (tick >= 12 && tick < 33)
-            {
-                opacity = clamp(
-                    (33.0 - static_cast<CGFloat>(tick)) / 21.0, 0.0, 1.0
-                );
-            }
-        }
-        else
-        {
-            // StartMuHitFlash immediately swaps the target to FE8's solid
-            // white MU palette, then StartPalFade restores the original
-            // palette over 20 steps. ProcScr_MuHitFlash switches the MU back
-            // to its normal palette after its 17-frame sleep, so the final
-            // unfinished part of that fade is intentionally a snap.
-            const int fade_frame = max(0, hit->tick - 1);
-            opacity = clamp(
-                (20.0 - static_cast<CGFloat>(fade_frame)) / 20.0, 0.0, 1.0
-            );
-        }
-
-        // The generic all-white sheet is the death flash. It is not a good
-        // stand-in for FE8's non-lethal critical palette pulse: that makes a
-        // living target look as though it is already dying.
-        if (opacity > 0.0 && !hit->critical)
-        {
-            fe_tiles::UnitPose display_pose = hit->pose;
-            if (critical_sprite_shake)
-            {
-                display_pose.x += sprite_shake_x;
-            }
-            [NSGraphicsContext saveGraphicsState];
-            CGContextSetAlpha([[NSGraphicsContext currentContext] CGContext], opacity);
-            [self drawUnit:display_pose white:YES];
-            [NSGraphicsContext restoreGraphicsState];
-        }
-    }
     for (const fe_tiles::DeathEffect& effect : state->renderer->death_effects())
     {
-        // MU_StartDeathFade begins with alpha 16, then its 0x20-frame proc
-        // lowers the blend coefficient to zero. This is a distinct phase,
-        // started only by EntityAnimation::death() after the final round.
-        const int time_left = max(0, 0x20 - max(0, effect.tick - 1));
-        const CGFloat opacity = static_cast<CGFloat>(time_left >> 1) / 16.0;
-        [NSGraphicsContext saveGraphicsState];
-        CGContextSetAlpha([[NSGraphicsContext currentContext] CGContext], opacity);
-        [self drawUnit:effect.pose white:YES];
-        [NSGraphicsContext restoreGraphicsState];
+        // GBA EVA decreases, EVB remains 16: add a fading source to the
+        // background, not a source-over dissolve or a permanent white ghost.
+        if (effect.opacity() > 0)
+            [self drawUnit:effect.pose whiten:effect.white_amount() opacity:effect.opacity() additive:YES];
     }
     if (const auto& miss = state->renderer->miss_effect(); miss.has_value())
     {
-        // FE8's Obj_MapAnimMISS is a 32x8 pixel-art OBJ, not a font label.
-        // Its AP script starts very large then settles to normal scale during
-        // its first nine 60 Hz frames. Keep the source pixels crisp while
-        // using that same readable pop-in shape.
-        const CGFloat settle = clamp(static_cast<CGFloat>(miss->tick) / 8.0,
-                                          0.0, 1.0);
-        const CGFloat scale = 1.65 - 0.65 * settle;
-        const CGFloat width = 2.0 * _cell_pixels * scale;
-        const CGFloat height = 0.5 * _cell_pixels * scale;
-        const CGFloat fade = miss->tick <= 15
-            ? 1.0
-            : clamp((20.0 - static_cast<CGFloat>(miss->tick)) / 5.0, 0.0, 1.0);
-        const NSRect popup = NSMakeRect(
-            NSMinX(_board) + (miss->x + 0.5) * _cell_pixels - width * 0.5,
-            NSMinY(_board) + (miss->y + 0.20) * _cell_pixels -
-                (height - 0.5 * _cell_pixels) * 0.5,
-            width, height
-        );
-
-        [NSGraphicsContext saveGraphicsState];
-        CGContextSetAlpha([[NSGraphicsContext currentContext] CGContext], fade);
-        [[NSGraphicsContext currentContext] setImageInterpolation:NSImageInterpolationNone];
-        [state->miss_image drawInRect:popup
-                              fromRect:NSMakeRect(0.0, 0.0,
-                                                  state->miss_image.size.width,
-                                                  state->miss_image.size.height)
-                             operation:NSCompositingOperationSourceOver
-                              fraction:1.0
-                        respectFlipped:YES
-                                 hints:nil];
-        [NSGraphicsContext restoreGraphicsState];
+        // Literal Obj_MapAnimMISS: nine scale-up frames, ten-frame hold,
+        // then the original separated/fractured OAM frames (not an alpha fade).
+        if (const auto stamp = fe_tiles::miss_effect_stamp(*miss))
+            [rgba_image(stamp->rgba, stamp->width, stamp->height)
+                drawInRect:NSMakeRect(NSMinX(_map) + stamp->x*_cell_pixels,
+                    NSMinY(_map) + stamp->y*_cell_pixels,
+                    stamp->width*source_pixel, stamp->height*source_pixel)
+                fromRect:NSMakeRect(0, 0, stamp->width, stamp->height)
+                operation:NSCompositingOperationSourceOver fraction:1.0
+                respectFlipped:YES hints:nil];
     }
+
+    [NSGraphicsContext restoreGraphicsState];
 
     if (state->phase_intro.has_value())
     {
@@ -1738,7 +1774,7 @@ static void draw_route_destination(NSRect cell, NSColor* color)
             box_progress = ease_in_cubic(static_cast<CGFloat>(61 - tick) / 33.0);
         }
         const CGFloat band_height = max<CGFloat>(
-            _cell_pixels * 1.8, board_height * 0.30
+            _base_cell_pixels * 1.8, board_height * 0.30
         ) * box_progress;
         const CGFloat band_y = NSMidY(_board) - band_height * 0.5;
         const NSRect band = NSMakeRect(NSMinX(_board), band_y, board_width, band_height);
@@ -1775,7 +1811,7 @@ static void draw_route_destination(NSRect cell, NSColor* color)
                 character = static_cast<char>(toupper(static_cast<unsigned char>(character)));
             }
             NSString* text = [NSString stringWithUTF8String:label.c_str()];
-            const CGFloat title_scale = clamp(_cell_pixels / 16.0, 1.0, 2.0);
+            const CGFloat title_scale = clamp(_base_cell_pixels / 16.0, 1.0, 2.0);
             CGFloat source_width = 0.0;
             for (NSUInteger index = 0; index < text.length; ++index)
             {
@@ -2531,7 +2567,7 @@ static void draw_route_destination(NSRect cell, NSColor* color)
 
         // Jagged red diagonal impact streaks: they scroll continuously after
         // the initial slam instead of leaving a dead static overlay.
-        const CGFloat streak_spacing = max<CGFloat>(16.0, _cell_pixels * 0.72);
+        const CGFloat streak_spacing = max<CGFloat>(16.0, _base_cell_pixels * 0.72);
         const CGFloat streak_offset = fmod(static_cast<CGFloat>(tick) * 2.0, streak_spacing);
         for (CGFloat diagonal = -NSHeight(game_area) + streak_offset;
              diagonal < NSWidth(game_area) + NSHeight(game_area);
@@ -2541,9 +2577,9 @@ static void draw_route_destination(NSRect cell, NSColor* color)
             [[NSColor colorWithCalibratedRed:0.84 green:0.035 blue:0.06 alpha:strength] setFill];
             NSBezierPath* stripe = [NSBezierPath bezierPath];
             [stripe moveToPoint:NSMakePoint(NSMinX(game_area) + diagonal, NSMinY(game_area))];
-            [stripe lineToPoint:NSMakePoint(NSMinX(game_area) + diagonal + _cell_pixels * 0.22,
+            [stripe lineToPoint:NSMakePoint(NSMinX(game_area) + diagonal + _base_cell_pixels * 0.22,
                                             NSMinY(game_area))];
-            [stripe lineToPoint:NSMakePoint(NSMinX(game_area) + diagonal + NSHeight(game_area) + _cell_pixels * 0.22,
+            [stripe lineToPoint:NSMakePoint(NSMinX(game_area) + diagonal + NSHeight(game_area) + _base_cell_pixels * 0.22,
                                             NSMaxY(game_area))];
             [stripe lineToPoint:NSMakePoint(NSMinX(game_area) + diagonal + NSHeight(game_area),
                                             NSMaxY(game_area))];
@@ -2553,7 +2589,7 @@ static void draw_route_destination(NSRect cell, NSColor* color)
 
         const CGFloat title_box_width = min<CGFloat>(NSWidth(game_area) * 0.82, 760.0);
         const CGFloat title_box_height = min<CGFloat>(
-            NSHeight(game_area) * 0.62, max<CGFloat>(_cell_pixels * 4.6, 204.0)
+            NSHeight(game_area) * 0.62, max<CGFloat>(_base_cell_pixels * 4.6, 204.0)
         );
         const CGFloat title_y = NSMidY(game_area) - title_box_height * 0.5;
         const NSRect title_box = NSMakeRect(
@@ -2648,9 +2684,11 @@ void create_monitor_window(fe_tiles::MapMonitor::Impl* state)
                                                     repeats:YES
                                                       block:^(NSTimer* timer)
     {
+        ++state->idle_tick;
+        if (state->previous_map_image != nil && ++state->map_change_tick >= 17)
+            state->previous_map_image = nil;
         if (state->options.tick_renderer_at_60hz)
         {
-            ++state->idle_tick;
             bool advance_combat = true;
             if (renderer->is_presenting_combat())
             {
@@ -2671,6 +2709,9 @@ void create_monitor_window(fe_tiles::MapMonitor::Impl* state)
                 state->frame_callback();
             }
         }
+        state->update_camera_target();
+        state->camera.tick();
+        state->zoom.tick();
         if (state->phase_intro.has_value())
         {
             ++state->phase_intro->tick;
@@ -2770,13 +2811,75 @@ void MapMonitor::set_map(const maps::MapRecipe& recipe)
 {
     impl_->require_compatible(recipe);
     impl_->recipe = recipe;
+    impl_->configure_camera();
+    impl_->update_camera_target();
     impl_->rebuild_canvas();
+    impl_->previous_map_image = nil;
     request_redraw();
+}
+
+void MapMonitor::animate_village_destruction(const maps::MapRecipe& destroyed_recipe)
+{
+    if (is_presenting_map_change()) throw logic_error("Wait for the current terrain transition.");
+    impl_->require_compatible(destroyed_recipe);
+    NSImage* previous = impl_->image;
+    // This changes tiles, not the loaded scene: preserve the current camera.
+    impl_->recipe = destroyed_recipe;
+    impl_->rebuild_canvas();
+    impl_->previous_map_image = previous;
+    impl_->map_change_tick = 0;
+    request_redraw();
+}
+
+bool MapMonitor::is_presenting_map_change() const { return impl_->previous_map_image != nil; }
+
+void MapMonitor::tick_map_animation()
+{
+    if (impl_->previous_map_image != nil && ++impl_->map_change_tick >= 17)
+        impl_->previous_map_image = nil;
+}
+
+void MapMonitor::write_frame_png(const string& output_path)
+{
+    // Reuse the real drawRect implementation. No NSWindow or event loop.
+    @autoreleasepool
+    {
+        FE8MapMonitorView* view = [[FE8MapMonitorView alloc]
+            initWithFrame:NSMakeRect(0, 0, impl_->options.width, impl_->options.height)
+            state:impl_.get()];
+        NSBitmapImageRep* bitmap = [view bitmapImageRepForCachingDisplayInRect:view.bounds];
+        [view cacheDisplayInRect:view.bounds toBitmapImageRep:bitmap];
+        NSData* png = [bitmap representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        if (png == nil || ![png writeToFile:[NSString stringWithUTF8String:output_path.c_str()] atomically:YES])
+            throw runtime_error("Could not write the animation frame: " + output_path);
+    }
 }
 
 void MapMonitor::request_redraw()
 {
     [impl_->view setNeedsDisplay:YES];
+}
+
+void MapMonitor::animate_zoom_out(double target_scale, int frames)
+{
+    if (target_scale > impl_->zoom.scale())
+        throw invalid_argument("Zoom-out target must not enlarge the current map view.");
+    impl_->zoom.animate_to(target_scale, frames);
+    request_redraw();
+}
+
+void MapMonitor::animate_zoom_reset(int frames)
+{
+    impl_->zoom.animate_to(1.0, frames);
+    request_redraw();
+}
+
+bool MapMonitor::is_zooming() const { return impl_->zoom.busy(); }
+double MapMonitor::zoom_scale() const { return impl_->zoom.scale(); }
+
+void MapMonitor::tick_zoom_animation()
+{
+    if (impl_->zoom.tick()) request_redraw();
 }
 
 void MapMonitor::set_cursor(const vector<int>& coordinate)
@@ -2797,6 +2900,17 @@ void MapMonitor::set_cursor(const vector<int>& coordinate)
         throw out_of_range("Monitor cursor coordinate is outside the map.");
     }
     impl_->cursor = make_pair(x, y);
+    if (impl_->window == nil)
+    {
+        // The first rendered frame should already contain the player's
+        // starting cursor instead of visibly travelling from map origin.
+        impl_->camera.center_on(x, y);
+        impl_->camera.snap_to_target();
+    }
+    else
+    {
+        impl_->update_camera_target();
+    }
     request_redraw();
 }
 

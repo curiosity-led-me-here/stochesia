@@ -1,8 +1,9 @@
 #include <random>
 #include <vector>
 #include <algorithm>
-#include "procedural_generation.h"
 #include "plotter.h"
+#include "procedural_generation.h"
+#include <set>
 
 TerrainEngine::TerrainEngine(vector<vector<int>>& map, vector<vector<int>> guilds, vector<vector<int>> villages, int MOV) : assets(map)
 {
@@ -91,9 +92,14 @@ bool TerrainEngine::ValidateIsolation(const vector<vector<int>>& grid)
     
     for (int ply=0; ply < grid[0].size(); ply++)
     {
-        for (int vil=0; vil < grid.size(); vil++) {
+        for (int vil=0; vil < grid.size(); vil++)
+        {
             if (grid[vil][ply] == -1)
-                flag = false; return flag; }
+            {
+                flag = false;
+                return flag;
+            }
+        }
     }
     return flag;
 }
@@ -101,17 +107,18 @@ bool TerrainEngine::ValidateIsolation(const vector<vector<int>>& grid)
 bool TerrainEngine::ValidateBalance(const vector<double>& scores)
 {
     bool flag = true;
+    double pct = 0.5;
     if (scores.empty())
         return false;
     
-    double tol = *min_element(scores.begin(), scores.end()) * 1.1;
+    double tol = *min_element(scores.begin(), scores.end()) * (1.0 + pct);
     for (double i : scores)
         if (i > tol)
             return false;
     return flag;
 }
 
-vector<double> TerrainEngine::AnalyseBoard(BoardState& board, int MOV)
+tuple<double, vector<double>> TerrainEngine::AnalyseBoard(BoardState& board, int MOV)
 {
     vector<vector<int>> intmap = board.VxP;
     
@@ -188,7 +195,17 @@ vector<double> TerrainEngine::AnalyseBoard(BoardState& board, int MOV)
             }
         }
     }
-    return score;
+
+    // Check accessability score:
+    int count = 0;
+    double VIL = static_cast<double>(intmap.size());
+    double PLY = static_cast<double>(intmap[0].size());
+    for (int vil=0; vil < VIL; vil++)
+        for (int ply=0; ply < PLY; ply++)
+            if (intmap[vil][ply] == -1) { count++; }
+    double pct_count = static_cast<double>(count) / (VIL * PLY);
+    
+    return { pct_count, score };
 }
 
 void TerrainEngine::Push(Assets& asset, int MOV)
@@ -419,39 +436,127 @@ Assets TerrainEngine::GenerateRiverSystem(Assets& asset, int MOV)
     return out;
 }
 
-Assets TerrainEngine::Generate(Assets& asset, int MOV)
+bool would_bridge_connect(vector<int> start, vector<int> target, vector<int> bridge, Assets draft, int MOV, int& out_dist_p1, int& out_dist_p2)
 {
-    // STEP 1: BUILD RIVERS
-    Assets out = GenerateRiverSystem(asset, MOV);
+    vector<vector<int>> full_river = draft.env.CURATE_RIVER();
+    TerrainSeed& seed = draft.seed;
+    seed.build_bridge(full_river, bridge, MOV);
+    draft.env.bridges.push_back(bridge);
+    vector<vector<double>> path_explored(seed.get_cost_map().size(), vector<double>(seed.get_cost_map()[0].size(), 0.0));
 
-    // STEP 2: ELIMINATE -1s USING BRIDGING
-    while(ValidateBoard(AnalyseBoard(out.board, MOV), out.board.VxP))
+    vector<vector<int>> distance = seed.distance_field(start, seed.get_cost_map(), path_explored, MOV);
+    if (distance[target[1]][target[0]] == -1) { return false; }
+    out_dist_p1 = distance[bridge[1]][bridge[0]];
+    vector<vector<int>> dist_p2 = seed.distance_field(target, seed.get_cost_map(), path_explored, MOV);
+    out_dist_p2 = dist_p2[bridge[1]][bridge[0]];
+    return true;
+}
+
+int RNG(int x)
+{
+    static random_device rd;
+    static mt19937 rng(rd()); 
+    uniform_int_distribution<int> dist(0, x);
+    return dist(rng);
+}
+
+double TerrainEngine::unfairness_coefficient(double accessibility, const vector<double>& scores, const double alpha, const double beta)
+{
+    // 1 - ( min / max )
+    double low = *min(scores.begin(), scores.end());
+    double high = *max(scores.begin(), scores.end());
+    if (high == 0) { return alpha * accessibility; }
+    double out = (alpha * accessibility) + beta*(1 - (low / high));
+    return out;
+}
+
+double TerrainEngine::calculate_unfco(BoardState& board, int MOV, double alpha, double beta)
+{
+    auto [og_access, og_scores] = AnalyseBoard(board, MOV);
+    return unfairness_coefficient(og_access, og_scores, alpha, beta);
+}
+
+void TerrainEngine::commit_bridge(const vector<vector<int>>& full_river, const vector<int>& bridge, Assets& asset, int MOV)
+{
+    asset.seed.build_bridge(full_river, bridge, MOV);
+    asset.env.bridges.push_back(bridge);
+}
+
+// PENDING : 
+Assets TerrainEngine::GenerateBridgeSystem(Assets& asset, int MOV, double alpha, double beta)
+{
+    Assets out = asset;
+    Assets trial = asset;
+    while (get<0>(AnalyseBoard(out.board, MOV)) != 0.0)
     {
-        
+        vector<vector<int>> full_river = out.seed.bridgable(out.env.CURATE_RIVER(), out.env.bridges);
+        using Node = tuple<double, vector<int>>;
+        priority_queue<Node, vector<Node>, greater<Node>> pq;
+        trial = out;
+        for (vector<int> bridge : full_river)
+        {
+            trial = out;
+            trial.seed.build_bridge(full_river, bridge, MOV);
+            trial.env.bridges.push_back(bridge);
+            trial.board = EvalBoard(trial, trial.seed.get_cost_map(), MOV);
+            double next = calculate_unfco(trial.board, MOV, alpha, beta);
+            double prev = calculate_unfco(out.board, MOV, alpha, beta);
+            double score = (next - prev) / prev;
+            pq.push({score, bridge});
+        }
+        if (pq.empty()) break;
+        auto [score, bridge] = pq.top();
+        if (score >= 0.0) break;
+        commit_bridge(full_river, bridge, out, MOV);
+        out.board = EvalBoard(out, out.seed.get_cost_map(), MOV);
     }
+    return out;
+}
 
+Assets TerrainEngine::Generate(Assets& asset, int MOV, double alpha, double beta)
+{
+    Assets out = asset;
+    do
+    {
+        out = asset;
+        out = GenerateRiverSystem(asset, MOV);
+
+        // STEP 2: ELIMINATE -1s USING BRIDGING
+        out = GenerateBridgeSystem(out, MOV, alpha, beta);
+    }
+    while (false);
+    //while (ValidateBalance(get<1>(AnalyseBoard(out.board, MOV))) || !ValidateIsolation(out.board.VxP));
     // STEP 3: EQUALIZE SCORES USING FORESTS AND MOUNTAINS
+    
+    return out;
 }
 
 int main()
 {
-    const int WIDTH = 50;
-    const int HEIGHT = 50;
+    const int WIDTH = 500;
+    const int HEIGHT = 500;
     const int MOV = 4;
-    const int TEAMS = 10;
+    const int TEAMS = 100;
+    const double alpha = 0.5;
+    const double beta = 1 - alpha;
     
     vector<vector<int>> map(HEIGHT, vector<int>(WIDTH, 1));
     TerrainEngine engine(map, TEAMS, MOV);
 
-    Assets temp = engine.Generate(engine.get_asset(), MOV);
+    Assets temp = engine.Generate(engine.get_asset(), MOV, alpha, beta);
+    BoardState board = engine.EvalBoard(temp, temp.seed.get_cost_map(), MOV);
+    vector<double> ply_scores = get<1>(engine.AnalyseBoard(board, MOV));
 
     Canvas canvas(WIDTH, HEIGHT);
     canvas.plot(temp.env.river, 1);
-
     for (const vector<vector<int>>& extension : temp.env.river_extension)
         canvas.plot(extension, 1);
-
+   canvas.plot(temp.env.bridges, 7);
+             
     canvas.plot(temp.board.village_locations, 2);
     canvas.plot(temp.board.player_locations, 3);
     canvas.draw();
+
+    for (double sc : ply_scores)
+        cout << '\n' << sc;
 }

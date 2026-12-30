@@ -78,8 +78,7 @@ struct ClickController
 
 	    if (standing_attack_range[y][x] == 1)
 	    {
-		out = true;
-		return out;
+		return true;
 	    }
 	}
 	return out;

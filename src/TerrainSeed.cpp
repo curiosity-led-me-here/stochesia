@@ -532,12 +532,13 @@ bool TerrainSeed::bridgable(vector<vector<int>> validation_pair, vector<int> riv
     return out;
 }
 
-vector<vector<int>> TerrainSeed::bridgable(vector<vector<int>> river)
+vector<vector<int>> TerrainSeed::bridgable(vector<vector<int>> river, const vector<vector<int>>& bridges)
 {
     vector<vector<int>> output;
     vector<vector<vector<int>>> helper = {{{0, -1}, {-1,  0}}, {{1,  0}, {0,  1}},  {{-1,  0}, {0,  1}}, {{0, -1}, {1,  0}}};
     for (vector<int> river_tiles : river)
     {
+        if (if_in_(bridges, river_tiles)) continue;
 	bool out = false;
 	for (vector<vector<int>> help : helper)
 	{

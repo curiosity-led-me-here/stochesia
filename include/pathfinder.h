@@ -64,7 +64,7 @@ public:
     vector<vector<int>> move(Entity& unit, vector<int> coord);
     void plot_with_units(Registry& registry);
     void plot_movement_frame(Registry& registry, const Entity& moving_unit, int delay_ms = 140);
-    vector<vector<int>> standing_attack_range(const Entity& unit, const Weapon& weapon);
-    vector<vector<int>> attack_range(const Entity& unit, const Weapon& weapon);
+    vector<vector<int>> standing_attack_range(const Entity& unit, const int min_range, const int max_range);
+    vector<vector<int>> attack_range(const Entity& unit, const int min_range, const int max_range);
     void attack_range(Entity& unit);
 };

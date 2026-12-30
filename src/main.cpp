@@ -7,7 +7,7 @@
 
 int main()
 {
-    maps::MapRecipe recipe = maps::chapter_4();
+    maps::MapRecipe recipe = maps::chapter_11_ephraim();
     Environment env(recipe);
     Environment::ConfigureEnv config(env);
     fe_tiles::AnimationRenderer render;

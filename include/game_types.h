@@ -67,6 +67,13 @@ enum VisualTerrainID
     VISUAL_TERRAIN_COUNT
 };
 
+enum Enchantment
+{
+    ench_ANIMA = 0,
+    ench_LIGHT = 1,
+    ench_DARK  = 2,
+    ench_NONETYPE = 3,
+};
 
 enum WeaponCategory
 {
@@ -83,24 +90,28 @@ enum WeaponCategory
 
 enum UnitClass
 {
-    FOOT,
-    CAVALIER,
-    ARMOURED,
-    FLIER,
-    WRYM,
-    BANDIT,
+    QUEEN,
+    PALADIN,
+    ARMOURKNIGHT,
     PIRATE,
-    MAGIC,
+    SNIPER,
+    THIEF,
+    PEGASUS,
+    SOLDIER,
+    DOC,
+    KING    
 };
 
 
 enum ItemID
 {
-    MEND = -6,
-    HEAL = -5,
-    ELIXIR = -4,
-    VULNERARY = -3,
-    KEY = -2,
+    ELIXIR = -8,
+    RESTORE = -7,
+    VULNERARY = -6,
+    KEY = -5,
+    RELAY = -4,
+    MEND = -3,
+    HEAL = -2,
     NO_ITEM = -1,
     IRON_SWORD = 0,
     IRON_LANCE = 1,
@@ -128,6 +139,7 @@ struct Weapon
     int MINRG;
     int MAXRG;
     vector<UnitClass> effective;
+    Enchantment enchantment;
 };
 
 struct Healer
@@ -136,7 +148,10 @@ struct Healer
     ItemID ID;
     WeaponCategory CAT;
     int RNKEXP;
-    int HEALHP;
+    float HEALHP;
+    int DUR;
+    int MINRNG;
+    int MAXRNG;
 };
 
 struct Stats
@@ -225,6 +240,12 @@ struct WeaponAffinity
    vector<WeaponCategory> UsableWeapons;
 };
 
+struct WeaponAccess
+{
+    bool magic;
+    bool triangle;
+};
+
 struct Guild;
 
 struct Entity
@@ -233,6 +254,7 @@ struct Entity
     bool turn=true;
     string name;
     UnitClass unitclass;
+    WeaponAccess access;
     int entity_id;
     vector<int> location;
     vector<vector<int>> path;

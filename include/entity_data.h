@@ -4,17 +4,18 @@
 
 namespace entities
 {
-Entity seth();
-Entity eirika();
-Entity franz();
-Entity gilliam();
-Entity vanessa();
-Entity neimi();
-Entity colm();
-Entity garcia();
-Entity lute();
-Entity natasha();
-Entity artur();
-Entity joshua();
-Entity soldier();
+Entity Paladin();
+Entity King();
+Entity Queen();
+Entity Armour_Knight();
+Entity Pegasus();
+Entity Sniper();
+Entity Thief();
+Entity Pirate();
+Entity anima_Sage();
+Entity light_Sage();
+Entity dark_Sage();
+Entity Doc();
+Entity Swordsmaster();
+Entity Soldier();
 }

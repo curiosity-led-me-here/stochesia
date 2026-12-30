@@ -56,20 +56,4 @@ vector<vector<int>> locate(vector<vector<int>>& out, const vector<int>& start, c
     return out;
 }
 
-int main()
-{
-    const int WIDTH = 50;
-    const int HEIGHT = 50;
-    int MOV = 5;
-    vector<vector<int>> map(HEIGHT, vector<int>(WIDTH, 1));
-    vector<int> start = {0, 0};
-    vector<vector<int>> dijkstra = distance_field(start, map, MOV);
-    vector<int> end = {49, 49};
-    vector<vector<int>> out;
-    out.push_back(start);
-    out = locate(out, start, end, dijkstra, MOV);x
-    Canvas canvas(WIDTH, HEIGHT);
-    canvas.plot(out, 1);
-    canvas.draw();
-    return 0;
-}
+

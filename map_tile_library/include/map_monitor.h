@@ -26,6 +26,20 @@ public:
         int width = 1280;
         int height = 820;
 
+        // FE8's tactical screen exposes a 15x10 tile patch rather than
+        // shrinking the complete chapter into one frame. Smaller maps use
+        // their natural dimensions.
+        int viewport_columns = 15;
+        int viewport_rows = 10;
+
+        // The cursor may move freely inside this many tiles from the camera
+        // edge. Crossing that dead zone advances the map by a fixed tile
+        // stride on each 60 Hz frame. Active unit movement temporarily takes
+        // priority and is kept centred, including future AI-controlled moves.
+        int camera_edge_padding = 2;
+        double camera_stride_tiles_per_frame = 0.25;
+        bool follow_moving_unit = true;
+
         // FE8 map sprites occupy a literal 32×32 canvas over 16×16 terrain
         // cells. Keep this at 2.0 for an integer, pixel-perfect scale.
         double unit_canvas_in_tiles = 2.0;
@@ -60,7 +74,30 @@ public:
     // Rebuilds only the literal map canvas. The new recipe must have visual
     // layers matching the AnimationRenderer's loaded map dimensions.
     void set_map(const maps::MapRecipe& recipe);
+    // FE8 TILECHANGE/BMXFADE: crossfade old terrain into the caller-supplied
+    // destroyed-village recipe over 16 frames. No fire particles or popup,
+    // no window creation, and no modification of gameplay terrain.
+    void animate_village_destruction(const maps::MapRecipe& destroyed_recipe);
+    bool is_presenting_map_change() const;
+    // Offscreen animation API: advance the terrain crossfade with your own
+    // 60 Hz clock or render the current frame to PNG without opening a window.
+    void tick_map_animation();
+    void write_frame_png(const string& output_path);
     void request_redraw();
+
+    // Animate the existing map viewport outward from its current pan centre.
+    // 0.5 shows roughly twice as many map tiles per axis, subject to map edges.
+    // All map layers zoom together; sidebar panels keep their usual size.
+    // While the monitor has focus, '-' zooms out and '=' (or '+') zooms in
+    // in 0.25-scale steps, clamped to [0.25, 1.0]. These keys are consumed
+    // before the game callback registered with on_key().
+    void animate_zoom_out(double target_scale = 0.5, int frames = 24);
+    void animate_zoom_reset(int frames = 24);
+    bool is_zooming() const;
+    double zoom_scale() const;
+    // Offscreen callers advance this once per 60 Hz frame; an open monitor
+    // advances it automatically through its existing timer.
+    void tick_zoom_animation();
 
     // Cursor coordinates use your game convention: {x, y}. Passing an empty
     // vector hides it. Out-of-map coordinates throw instead of drawing in an
@@ -84,7 +121,8 @@ public:
     bool route_arrows_visible() const;
 
     // Registers ordinary C++ game input. The callback receives the pressed
-    // ASCII character (for example 'c', 'm', or ' '). It executes on Cocoa's
+    // ASCII character (for example 'c', 'm', or ' '); plain '-' and '=' are
+    // reserved for map zoom. It executes on Cocoa's
     // main thread while the monitor is open, so it may safely call your
     // Environment/Mapmaker methods and then request_redraw().
     void on_key(function<void(char)> callback);

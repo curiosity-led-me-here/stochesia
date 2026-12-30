@@ -92,23 +92,6 @@ void Mapmaker::death(Entity& X)
     guilds[y][x] = 0;
 }
 
-void Mapmaker::move(Entity& unit, vector<int>& coord, vector<vector<int>>& out)
-{
-    vector<vector<int>> state = unit.path;
-    if (state[coord[1]][coord[0]] == -1) throw invalid_argument("Unreachable tile");
-    for (vector<int> i : vector<vector<int>>({{0, 1}, {0, -1}, {1, 0}, {-1, 0}}))
-    {
-        vector<int> next_coord = {coord[0] + i[0], coord[1] + i[1]};
-        int old_x = coord[0], old_y = coord[1], new_x = next_coord[0], new_y = next_coord[1];
-        if (new_x >= map[0].size() || new_y >= map.size() || new_x < 0 || new_y < 0) continue;
-        if (state[new_y][new_x] != state[old_y][old_x] + terrain::movement_cost(map[old_y][old_x], unit.movement)) continue;
-        out.push_back(next_coord);
-        move(unit, next_coord, out);
-        return;
-    }
-}
-
-
 Mapmaker::Mapmaker(const vector<int>& dimensions)
     : map(generate_map(dimensions)), dimensions(dimensions), occupancy(generate_map(dimensions)), guilds(generate_map(dimensions))
 {
@@ -344,6 +327,22 @@ vector<int> retry(const vector<avl_for_atk> prompts)
     }
 }
 
+void Mapmaker::move(Entity& unit, vector<int>& coord, vector<vector<int>>& out)
+{
+    vector<vector<int>> state = unit.path;
+    if (state[coord[1]][coord[0]] == -1) throw invalid_argument("Unreachable tile");
+    for (vector<int> i : vector<vector<int>>({{0, 1}, {0, -1}, {1, 0}, {-1, 0}}))
+    {
+        vector<int> next_coord = {coord[0] + i[0], coord[1] + i[1]};
+        int old_x = coord[0], old_y = coord[1], new_x = next_coord[0], new_y = next_coord[1];
+        if (new_x >= map[0].size() || new_y >= map.size() || new_x < 0 || new_y < 0) continue;
+        if (state[new_y][new_x] != state[old_y][old_x] + terrain::movement_cost(map[old_y][old_x], unit.movement)) continue;
+        out.push_back(next_coord);
+        move(unit, next_coord, out);
+        return;
+    }
+}
+
 vector<vector<int>> Mapmaker::move(Entity& unit, vector<int> delta_coord)
 {
     vector<int> coord = {unit.location[0]+delta_coord[0], unit.location[1]+delta_coord[1]};
@@ -365,15 +364,14 @@ vector<vector<int>> Mapmaker::move(Entity& unit, vector<int> delta_coord)
     for (int i = static_cast<int>(out.size()) - 1; i >= 0; --i)
     {
 	output.push_back(out[i]);
-	unit.location = out[i];
-	unit.terrain_id = map[unit.location[1]][unit.location[0]];
     }
+    unit.location = coord;
+    unit.terrain_id = map[coord[1]][coord[0]];
     path_trace(unit);
     guilds[unit.location[1]][unit.location[0]] = unit.group->guild_id;
     occupancy[unit.location[1]][unit.location[0]] = unit.entity_id;
     unit.turn = false;
     return output;
-    
 }
 
 
@@ -434,7 +432,7 @@ vector<vector<int>> select_helper(vector<int> coord, vector<int> location)
     }
 }
 
-vector<vector<int>> Mapmaker::standing_attack_range(const Entity& unit, const Weapon& weapon)
+vector<vector<int>> Mapmaker::standing_attack_range(const Entity& unit, const int min_range, const int max_range)
 {
     vector<vector<int>> attack_path = generate_map(dimensions);
     for (vector<int>& row : attack_path)
@@ -443,11 +441,11 @@ vector<vector<int>> Mapmaker::standing_attack_range(const Entity& unit, const We
     }
 
     vector<vector<int>> inner_range = attack_path;
-    trace(inner_range, attack_path, unit.location, weapon.MINRG, weapon.MAXRG);
+    trace(inner_range, attack_path, unit.location, min_range, max_range);
     return attack_path;
 }
 
-vector<vector<int>> Mapmaker::attack_range(const Entity& unit, const Weapon& weapon)
+vector<vector<int>> Mapmaker::attack_range(const Entity& unit, const int min_range, const int max_range)
 {
     vector<vector<int>> attack_path = unit.path;
     for (vector<int>& row : attack_path)
@@ -468,7 +466,7 @@ vector<vector<int>> Mapmaker::attack_range(const Entity& unit, const Weapon& wea
 		if (check_edge({x,y}, unit.path))
 		{
 		    vector<vector<int>> helper = select_helper({x,y}, unit.location);
-		    for (int n=weapon.MINRG; n < weapon.MAXRG+1; n++)
+		    for (int n=min_range; n < max_range+1; n++)
 		    {
 			for (vector<int> k : helper)
 			{
@@ -522,7 +520,7 @@ void Mapmaker::attack_range(Entity& unit)
 	    {
 		if (i == weapon.CAT)
 		{
-		    vector<vector<int>> path = attack_range(unit, weapon);
+		    vector<vector<int>> path = attack_range(unit, weapon.MINRG, weapon.MAXRG);
 		    out.push_back(path);
 		}
 	    }

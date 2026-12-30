@@ -72,15 +72,13 @@ void EntityAnimation::dash(Entity& target)
 void EntityAnimation::dash(Entity& target,
                             int target_hp_after)
 {
-    renderer_->stage_health_at_impact(target, target_hp_after);
-    renderer_->control().begin_strike(*entity_, target, StrikeOutcome::Hit);
+    renderer_->strike_with_health(*entity_, target, StrikeOutcome::Hit, target_hp_after);
 }
 
 void EntityAnimation::critical(Entity& target,
                                 int target_hp_after)
 {
-    renderer_->stage_health_at_impact(target, target_hp_after);
-    renderer_->control().begin_strike(*entity_, target, StrikeOutcome::Critical);
+    renderer_->strike_with_health(*entity_, target, StrikeOutcome::Critical, target_hp_after);
 }
 
 void EntityAnimation::miss(Entity& target)
@@ -97,6 +95,44 @@ void EntityAnimation::death()
 {
     renderer_->control().begin_death(*entity_);
 }
+
+void EntityAnimation::heal(int hp_after, HealStyle style)
+{
+    if (renderer_->health_.find(entity_->entity_id) == renderer_->health_.end())
+        throw logic_error("Sync units before starting a healing animation.");
+    renderer_->control().begin_heal(*entity_, style);
+    renderer_->staged_heal_hp_[entity_->entity_id] = hp_after;
+}
+
+void EntityAnimation::warp(Cell from, Cell destination)
+{
+    renderer_->control().begin_warp(*entity_, from, destination);
+}
+
+void EntityAnimation::rescue_into(Cell carrier, optional<UnitVisual> visual)
+{
+    if (entity_->location.size() != 2) throw invalid_argument("Rescued unit needs {x,y} location.");
+    renderer_->control().begin_effect_route(*entity_, MapEffectKind::Rescue,
+        {{entity_->location[0], entity_->location[1]}, carrier}, visual);
+}
+
+void EntityAnimation::drop_from(Cell carrier, Cell destination, optional<UnitVisual> visual)
+{
+    renderer_->control().begin_effect_route(*entity_, MapEffectKind::Drop, {carrier, destination}, visual);
+}
+
+void EntityAnimation::transfer(Cell from, Cell to, optional<UnitVisual> visual)
+{
+    renderer_->control().begin_effect_route(*entity_, MapEffectKind::Transfer, {from, to}, visual);
+}
+
+void EntityAnimation::enter(const vector<Cell>& route)
+{
+    renderer_->control().begin_effect_route(*entity_, MapEffectKind::Reinforcement, route);
+}
+
+void EntityAnimation::recruit(GuildColor color) { renderer_->control().begin_recruitment(*entity_, color); }
+void EntityAnimation::trade_with(Entity& partner) { renderer_->control().begin_trade(*entity_, partner); }
 
 Entity& EntityAnimation::entity() const
 {
@@ -191,6 +227,7 @@ GuildColor AnimationRenderer::guild_color(int guild_id) const
 
 void AnimationRenderer::sync_units(const vector<Entity*>& live_entities)
 {
+    if (is_busy()) throw logic_error("Wait for the animation before syncing live units.");
     unordered_set<int> still_present;
     for (Entity* entity : live_entities)
     {
@@ -250,7 +287,22 @@ void AnimationRenderer::sync_units(const vector<Entity*>& live_entities)
 void AnimationRenderer::tick_60hz(bool advance_combat)
 {
     const bool had_hit_effect = control().hit_effect().has_value();
-    control().tick_60hz(advance_combat);
+    const bool hp_changing = any_of(health_.begin(), health_.end(), [](const auto& entry) {
+        return entry.second.displayed_hp != entry.second.current_hp;
+    });
+    control().tick_60hz(advance_combat, hp_changing);
+    const auto& effect = control().map_effect();
+    if (effect && effect->kind == MapEffectKind::Heal && effect->tick >= 62)
+    {
+        const int id = effect->pose.entity_id;
+        const auto staged = staged_heal_hp_.find(id);
+        const auto health = health_.find(id);
+        if (staged != staged_heal_hp_.end() && health != health_.end())
+        {
+            health->second.current_hp = clamp(staged->second, 0, health->second.maximum_hp);
+            staged_heal_hp_.erase(staged);
+        }
+    }
 
     // battle() has already committed the logical HP result. Release its
     // visual HP target only on FE8's impact frame, not when the round begins.
@@ -268,7 +320,7 @@ void AnimationRenderer::tick_60hz(bool advance_combat)
         }
     }
 
-    const bool advance_health = advance_combat || !control().is_presenting_attack();
+    const bool advance_health = advance_combat || !control().is_busy();
     if (!advance_health)
     {
         return;
@@ -296,6 +348,11 @@ bool AnimationRenderer::is_busy() const
 bool AnimationRenderer::is_moving() const
 {
     return control().is_moving();
+}
+
+optional<UnitPose> AnimationRenderer::moving_unit_pose() const
+{
+    return control().moving_unit_pose();
 }
 
 bool AnimationRenderer::is_presenting_combat() const
@@ -352,8 +409,8 @@ vector<HealthBar> AnimationRenderer::health_bars() const
 
     for (const UnitPose& pose : unit_poses())
     {
-        // A lethal strike starts DeathEffect on its impact frame. Health bars
-        // are UI, not part of the death sprite, so suppress them immediately.
+        // Death is explicitly queued by the caller after its combat rounds.
+        // Health bars are not part of the fading sprite.
         if (dying_ids.find(pose.entity_id) != dying_ids.end())
         {
             continue;
@@ -394,6 +451,9 @@ const vector<DeathEffect>& AnimationRenderer::death_effects() const
     return control().death_effects();
 }
 
+const optional<MapEffectFrame>& AnimationRenderer::map_effect() const { return control().map_effect(); }
+optional<CompletedMapEffect> AnimationRenderer::take_completed_effect() { return control().take_completed_effect(); }
+
 bool AnimationRenderer::turn_greyscale_enabled(int entity_id) const
 {
     return turn_greyscale_ids_.find(entity_id) != turn_greyscale_ids_.end();
@@ -429,6 +489,16 @@ void AnimationRenderer::stage_health_at_impact(const Entity& target, int hp_afte
     staged_impact_hp_[target.entity_id] = clamp(
         hp_after, 0, health->second.maximum_hp
     );
+}
+
+void AnimationRenderer::strike_with_health(const Entity& actor, const Entity& target,
+                                          StrikeOutcome outcome, int hp_after)
+{
+    if (health_.find(target.entity_id) == health_.end())
+        throw logic_error("Sync units before resolving a strike so pre-hit HP is available.");
+    control().begin_strike(actor, target, outcome);
+    // Only stage HP if the presentation was actually accepted.
+    stage_health_at_impact(target, hp_after);
 }
 
 void AnimationRenderer::set_turn_greyscale(int entity_id, bool enabled)

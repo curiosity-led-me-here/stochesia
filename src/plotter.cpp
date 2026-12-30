@@ -40,6 +40,7 @@ void Canvas::draw()
                 case 4: cout << "🟨"; break;
                 case 5: cout << "🟪"; break;
                 case 6: cout << "🟧"; break;
+                case 7: cout << "🟫"; break;
                 default: cout << "⬜"; break;
             }
         }

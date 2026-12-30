@@ -1,0 +1,40 @@
+__pycache__/
+
+*~
+FE8-files/
+fe_map_builder_api/
+# The FE8 tile/visual/data bundle is source content, not a throwaway build.
+map_tile_library/monitor/build/
+map_tile_library/viewer/build/
+src/*~
+src/.#*
+src/#*
+include/*~
+include/.#*
+include/#*
+output/
+/main
+/pathfinder
+/output
+src/*.o
+src/*.out
+include/*.o
+exe/
+include/*.out
+*.o
+*.out
+.clangd
+.DS_Store
+bin/
+
+# Local executable built beside src/exercise.cpp
+/src/exercise
+
+# Generated build files and local editor caches
+/build/
+/cmake-build-*/
+/CMakeFiles/
+/CMakeCache.txt
+*.dSYM/
+*.py[cod]
+.cache/

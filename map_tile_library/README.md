@@ -279,6 +279,36 @@ The monitor uses the bundled literal map-unit sheets and palettes in
 `assets/fe8/graphics/unit_icon/`, so it does not need the separate FE8
 checkout at runtime.
 
+### Map viewport and camera stride
+
+`MapMonitor` presents the map through a 15×10-tile FE-style viewport by
+default instead of shrinking a complete chapter into the window. The cursor
+has a two-tile dead zone: moving beyond it advances the camera target, and the
+map closes that distance by one quarter tile on each 60 Hz frame. Camera
+coordinates are clamped at every map edge; maps smaller than the viewport are
+shown at their natural full size.
+
+Call `set_cursor({x, y})` as before. The initial cursor is centred before the
+first frame, while subsequent cursor changes scroll only after leaving the
+dead zone. When `AnimationRenderer` has an active map move, its interpolated
+unit pose automatically takes camera priority and is kept centred. This is
+independent of which guild owns the unit, so AI movement uses the same path
+without additional camera calls.
+
+The defaults can be tuned per frontend:
+
+```cpp
+fe_tiles::MapMonitor::Options options;
+options.viewport_columns = 15;
+options.viewport_rows = 10;
+options.camera_edge_padding = 2;
+options.camera_stride_tiles_per_frame = 0.25;
+options.follow_moving_unit = true;
+
+fe_tiles::MapMonitor monitor(chapter, render, options);
+monitor.set_cursor(player_cursor);
+```
+
 ### Guild colours and FE8 palettes
 
 FE8 map-unit graphics are shared indexed art, not separately drawn blue and
@@ -469,6 +499,11 @@ MISS popup, and death fade can be driven by whichever renderer you choose
 later.
 
 ## Entity-specific animation façade
+
+The callable heal/warp/rescue/drop/transfer/entrance/recruitment/trade and
+village-destruction endpoints are documented in [ANIMATION_API.md](ANIMATION_API.md).
+That guide also covers refined map combat/death, completion handling, ownership,
+and headless sanitizer tests. [Source checklist](ANIMATION_TODO.md).
 
 For the compact API you asked for, include this instead:
 

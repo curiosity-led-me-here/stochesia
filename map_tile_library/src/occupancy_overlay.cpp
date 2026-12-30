@@ -12,13 +12,10 @@ namespace
 constexpr int kQ4PerTile = 16 * 16;
 constexpr int kFastWalkSpeedQ4 = 32; // FE8 default: 2 original pixels / tick.
 constexpr int kStrikeImpactTick = 6;
-constexpr int kMissPopupLifetime = 20;
+constexpr int kMissPopupLifetime = 28; // Obj_MapAnimMISS: 9 + 10 + 3 + 3 + 3.
 constexpr int kFastLungeLifetime = 20;
 constexpr int kCriticalFlashLifetime = 41;
-// The lethal map hit already owns FE8's visible 17-frame white palette flash.
-// Keep the frozen death pose for its birth frame only, so it hides the unit
-// immediately without adding a second, lingering post-hit fade.
-constexpr int kDeathFadeLifetime = 1;
+constexpr int kDeathFadeLifetime = 32 + 15;
 
 enum class Facing
 {
@@ -73,19 +70,9 @@ void update_attack_pose(fe_tiles::AttackEffect& effect)
                    (effect.target_x < effect.origin_x);
     const int dy = (effect.target_y > effect.origin_y) -
                    (effect.target_y < effect.origin_y);
-    int steps = 0;
-    if (effect.tick <= 4)
-    {
-        steps = effect.tick;
-    }
-    else if (effect.tick <= 12)
-    {
-        steps = 4;
-    }
-    else if (effect.tick <= 16)
-    {
-        steps = 16 - effect.tick;
-    }
+    int steps = min(4, effect.tick + 1);
+    if (effect.return_tick >= 0)
+        steps = max(0, 3 - (effect.tick - effect.return_tick));
 
     // MU positions are q4 (1/16 physical-pixel) values. Each map battle
     // lunge call moves q4 by 0x10: one original pixel, or 1/16 terrain tile.
@@ -99,15 +86,27 @@ void update_attack_pose(fe_tiles::AttackEffect& effect)
     // The normal 13,6,13,6 map-unit program therefore runs at quarter time:
     // 3.25,1.5,3.25,1.5 frames. Preserve the fractional schedule instead of
     // reducing a combat lunge to two static pictures.
-    constexpr int frame_duration_q6[] = {13 * 64, 6 * 64, 13 * 64, 6 * 64};
-    constexpr int cycle_q6 = (13 + 6 + 13 + 6) * 64;
-    int phase_q6 = (effect.tick * 64) % cycle_q6;
+    // AP_ExecFrame carries fractional duration into the next entry; it does
+    // not round every 13/4 and 6/4 independently. FreezeSpriteAnim at frame 20.
+    const auto* program = fe_tiles::map_unit_motion_program(effect.pose.visual,
+                                                           static_cast<int>(facing));
+    int remaining = min(effect.tick, 19);
+    int carry = 0;
+    size_t index = 0;
     int entry = 0;
-    while (entry < 3 && phase_q6 >= frame_duration_q6[entry])
+    do
     {
-        phase_q6 -= frame_duration_q6[entry];
-        ++entry;
-    }
+        const int duration = program && !program->steps.empty()
+            ? program->steps[index].ticks : kMotion[static_cast<int>(facing)][index].duration_ticks;
+        const int scaled = duration * 64 + carry;
+        const int frames = scaled / 256; // AP skips sub-frame entries, carrying the fraction.
+        carry = scaled % 256;
+        entry = program && !program->steps.empty()
+            ? program->steps[index].frame % 4 : static_cast<int>(index);
+        if (remaining < frames) break;
+        remaining -= frames;
+        index = (index + 1) % (program && !program->steps.empty() ? program->steps.size() : 4);
+    } while (true);
     switch (facing)
     {
         case Facing::Left:
@@ -134,6 +133,30 @@ void update_attack_pose(fe_tiles::AttackEffect& effect)
 
 namespace fe_tiles
 {
+double DeathEffect::opacity() const
+{
+    return static_cast<double>(max(0, 32 - tick) >> 1) / 16.0;
+}
+
+double DeathEffect::white_amount() const
+{
+    return tick < 17 ? (20.0 - tick) / 20.0 : 0.0;
+}
+
+double HitEffect::white_amount() const
+{
+    if (!critical) return tick < 17 ? (20.0 - tick) / 20.0 : 0.0;
+    if ((tick >= 1 && tick < 3) || (tick >= 6 && tick < 8) || tick == 11) return 1.0;
+    if (tick >= 12 && tick <= 32) return (32.0 - tick) / 20.0;
+    return 0.0;
+}
+
+int HitEffect::shake_x() const
+{
+    // The twelfth loop update resets the offset immediately.
+    return critical && tick >= 12 && tick < 23 ? ((tick - 12) % 2 ? -2 : 2) : 0;
+}
+
 uint32_t CombatPresentation::next_other_rn()
 {
     // FE8's GetOtherRN recurrence. This is deliberately presentation-only:
@@ -204,8 +227,13 @@ void CombatPresentation::begin_death(UnitPose pose)
     death_effects_.push_back({pose, 0});
 }
 
-void CombatPresentation::tick_fe_frame()
+void CombatPresentation::tick_fe_frame(bool hp_changing)
 {
+    // Advance existing effects before creating new ones: impact is frame 0,
+    // not frame 1. Redraws must never advance a timer.
+    if (miss_effect_ && ++miss_effect_->tick >= kMissPopupLifetime) miss_effect_.reset();
+    if (hit_effect_ && ++hit_effect_->tick >= (hit_effect_->critical ? kCriticalFlashLifetime : 17))
+        hit_effect_.reset();
     if (wait_effect_.has_value())
     {
         ++wait_effect_->tick;
@@ -218,6 +246,8 @@ void CombatPresentation::tick_fe_frame()
     if (attack_effect_.has_value())
     {
         ++attack_effect_->tick;
+        if (attack_effect_->tick >= 15 && attack_effect_->return_tick < 0 && !hp_changing)
+            attack_effect_->return_tick = attack_effect_->tick;
 
         // FE8 first performs four MapAnim_MoveSubjectsTowardsTarget calls,
         // waits for its brief camera delay, then invokes
@@ -257,36 +287,14 @@ void CombatPresentation::tick_fe_frame()
             pending_critical_ = false;
         }
 
-        if (attack_effect_->tick >= kFastLungeLifetime)
+        if (attack_effect_->return_tick >= 0 &&
+            attack_effect_->tick >= attack_effect_->return_tick + 3 + 20)
         {
             attack_effect_.reset();
         }
         else
         {
             update_attack_pose(*attack_effect_);
-        }
-    }
-
-    if (miss_effect_.has_value())
-    {
-        ++miss_effect_->tick;
-        if (miss_effect_->tick >= kMissPopupLifetime)
-        {
-            miss_effect_.reset();
-        }
-    }
-
-    if (hit_effect_.has_value())
-    {
-        ++hit_effect_->tick;
-        // MoveUnitCritFlash is: 12 ticks of palette setup, a 12-tick sprite
-        // shake, then PROC_SLEEP(17) before palette restoration. The 21-tick
-        // fade-back begins with the sprite shake and finishes before that
-        // final wait; the presentation still holds for all 41 ticks.
-        const int lifetime = hit_effect_->critical ? kCriticalFlashLifetime : 17;
-        if (hit_effect_->tick >= lifetime)
-        {
-            hit_effect_.reset();
         }
     }
 
@@ -516,6 +524,35 @@ bool SpriteLayer::begin_committed_move(int entity_id, const vector<Cell>& route)
 bool SpriteLayer::is_animating() const
 {
     return moving_entity_.has_value();
+}
+
+optional<UnitPose> SpriteLayer::moving_pose() const
+{
+    if (!moving_entity_.has_value())
+    {
+        return nullopt;
+    }
+
+    const int entity_id = *moving_entity_;
+    const auto state = find_if(states_.begin(), states_.end(),
+        [entity_id](const MotionState& value) { return value.entity_id == entity_id; });
+    const auto definition = find_if(definitions_.begin(), definitions_.end(),
+        [entity_id](const Definition& value) { return value.entity_id == entity_id; });
+    if (state == states_.end() || definition == definitions_.end() || !state->moving)
+    {
+        return nullopt;
+    }
+
+    const MotionFrame& frame = kMotion[static_cast<int>(state->facing)][state->frame_entry];
+    return UnitPose{
+        state->entity_id,
+        definition->visual,
+        definition->color,
+        static_cast<double>(state->x_q4) / kQ4PerTile,
+        static_cast<double>(state->y_q4) / kQ4PerTile,
+        frame.sheet_cell,
+        frame.flip_x,
+    };
 }
 
 void SpriteLayer::tick_fe_frame()

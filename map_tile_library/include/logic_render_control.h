@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "occupancy_overlay.h"
+#include "map_effects.h"
 
 // This is intentionally the only dependency on Ashu's game module. The
 // renderer reads Entity state; it never calls path_trace(), prompt_attack(),
@@ -103,14 +104,25 @@ public:
     // The renderer intentionally does not change Entity::alive or occupancy.
     void begin_death(const Entity& defeated);
 
+    void begin_heal(const Entity& target, HealStyle style = HealStyle::Heal);
+    void begin_warp(const Entity& target, Cell from, Cell to);
+    void begin_effect_route(const Entity& unit, MapEffectKind kind,
+                            const vector<Cell>& route,
+                            optional<UnitVisual> carried_visual = nullopt);
+    void begin_recruitment(Entity& unit, GuildColor new_color);
+    void begin_trade(const Entity& unit, const Entity& partner);
+    const optional<MapEffectFrame>& map_effect() const;
+    optional<CompletedMapEffect> take_completed_effect();
+
     // Advance exactly one FE8 map frame. Your outer loop determines when this
     // is called, which means the caller fully controls pause, speed-up, and
     // playback. Call it at 60 Hz for faithful default timing.
     // Movement always advances once. Set `advance_combat` false to hold the
     // current lunge/MISS/hit/death frame while another frontend tick occurs.
     // MapMonitor uses this to slow battle effects without slowing movement.
-    void tick_60hz(bool advance_combat = true);
+    void tick_60hz(bool advance_combat = true, bool hp_changing = false);
     bool is_moving() const;
+    optional<UnitPose> moving_unit_pose() const;
     bool is_presenting_attack() const;
     bool is_busy() const;
 
@@ -127,6 +139,7 @@ private:
     OccupancyGrid occupancy_;
     SpriteLayer sprites_;
     CombatPresentation combat_;
+    MapEffectPresentation effects_;
     RenderGrid movement_;
     RenderGrid attack_;
     struct Binding
@@ -144,5 +157,7 @@ private:
     void require_dimensions(const RenderGrid& grid, const char* name) const;
     optional<Binding> binding_for(int entity_id) const;
     optional<UnitPose> pose_for_entity(const Entity& entity) const;
+    UnitPose effect_pose(const Entity& entity) const;
+    void require_inside(Cell cell) const;
 };
 }

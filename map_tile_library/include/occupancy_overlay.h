@@ -135,12 +135,13 @@ struct BattleWindow
 
 // A frozen map-unit pose kept after the game object has removed the defeated
 // entity. FE8's actual map death path (MU_StartDeathFade) freezes the unit
-// and turns it white; this renderer then gives that frozen pose a readable
-// monitor-friendly fade-out.
+// and starts a 32-frame hardware blend followed by a 15-frame script hold.
 struct DeathEffect
 {
     UnitPose pose;
     int tick = 0;
+    double opacity() const;
+    double white_amount() const;
 };
 
 // The four-frame map-unit lunge used by FE8's map battle. The attacker moves
@@ -156,6 +157,7 @@ struct AttackEffect
     double target_x = 0.0;
     double target_y = 0.0;
     int tick = 0;
+    int return_tick = -1; // HP completion gate; -1 while holding the lunge.
 };
 
 // FE8 draws this independently of the lunge. The original engine calls
@@ -180,6 +182,8 @@ struct HitEffect
     int tick = 0;
     bool critical = false;
     array<array<int, 2>, 16> background_shake{};
+    double white_amount() const;
+    int shake_x() const;
 };
 
 // A combat turn in which the acting unit has no usable weapon. Both units
@@ -201,7 +205,7 @@ public:
                const optional<UnitPose>& attacker_pose,
                const optional<UnitPose>& defender_pose);
     void begin_death(UnitPose pose);
-    void tick_fe_frame();
+    void tick_fe_frame(bool hp_changing = false);
 
     bool is_presenting() const;
     const optional<AttackEffect>& attack_effect() const;
@@ -262,6 +266,7 @@ public:
     optional<CompletedMove> take_completed_move();
 
     bool is_animating() const;
+    optional<UnitPose> moving_pose() const;
     vector<UnitPose> poses() const;
 
 private:
