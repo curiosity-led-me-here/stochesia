@@ -29,6 +29,12 @@ bin/
 
 # Local executable built beside src/exercise.cpp
 /src/exercise
+/sonic_pi/
+
+# FE8 assembly references and sound sources, retained locally
+/map_tile_library/**/*.s
+/map_tile_library/**/*.S
+/map_tile_library/**/*.asm
 
 # Generated build files and local editor caches
 /build/
