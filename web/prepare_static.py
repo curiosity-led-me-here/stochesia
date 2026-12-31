@@ -44,15 +44,6 @@ def main():
         raise RuntimeError("Catalogue fetch changed. Review the packaging script.")
     script.write_text(source.replace(old, new))
 
-    # Keep the playtest clearly labelled while the real game loop is in progress.
-    index = dist / "index.html"
-    html = index.read_text()
-    old_note = "<p>Explore the field and see what each click sends to the game.</p>"
-    new_note = "<p>Prototype board and animation preview. Game rules are still being connected.</p>"
-    if old_note not in html:
-        raise RuntimeError("Homepage content changed. Review the prototype label.")
-    index.write_text(html.replace(old_note, new_note))
-
     visual_source = (library / "src/fe8_unit_visuals.cpp").read_text()
     sheets = set(re.findall(
         r'"(graphics/unit_icon/(?:move|wait)/[^"]+\.png)"', visual_source
