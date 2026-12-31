@@ -30,6 +30,7 @@ bin/
 # Local executable built beside src/exercise.cpp
 /src/exercise
 /sonic_pi/
+/web/dist/
 
 # FE8 assembly references and sound sources, retained locally
 /map_tile_library/**/*.s

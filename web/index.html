@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#171c16">
+  <meta name="description" content="Stochesia, a turn-based tactics game. Explore the browser playtest board.">
+  <title>Stochesia · Tactical Playtest</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="stochesia-binary.js"></script>
+  <script defer src="animation-view.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#home" aria-label="Stochesia home"><span class="mark" aria-hidden="true"></span>Stochesia</a>
+    <nav aria-label="Main navigation">
+      <a id="home-link" href="#home" aria-current="page">Home</a>
+      <a id="board-link" href="#board">Playtest</a>
+    </nav>
+  </header>
+  <main>
+    <section id="home" aria-labelledby="title">
+      <div class="hero">
+        <img src="assets/river-basin.webp" alt="" width="1600" height="1067" fetchpriority="high">
+        <div class="hero-copy">
+          <p class="eyebrow">Turn-based tactics</p>
+          <h1 id="title">Stochesia</h1>
+          <p class="lede">Rivers divide the field. Bridges decide where paths meet.</p>
+          <a class="primary" href="#board">Open playtest <span aria-hidden="true">↗</span></a>
+        </div>
+        <span class="hero-caption">River Basin</span>
+      </div>
+      <div class="home-bottom">
+        <p><strong>River Basin</strong><span>Browser playtest map</span></p>
+        <p>Explore the field and see what each click sends to the game.</p>
+      </div>
+    </section>
+
+    <section id="board" aria-labelledby="board-title" hidden>
+      <div class="board-heading">
+        <div>
+          <p class="eyebrow">Playtest</p>
+          <h1 id="board-title" tabindex="-1">River Basin</h1>
+        </div>
+        <button type="button" class="secondary" id="reset">Reset input</button>
+      </div>
+      <div class="board-layout">
+        <div class="board-card">
+          <div class="map-labels" aria-hidden="true">
+            <span class="compass">N ↑</span>
+            <div id="columns" class="columns"></div>
+          </div>
+          <div class="map-body">
+            <div id="rows" class="rows" aria-hidden="true"></div>
+            <div class="map-frame">
+              <canvas id="terrain" aria-hidden="true"></canvas>
+              <div id="tiles" aria-label="Tactical board"></div>
+            </div>
+          </div>
+          <div class="legend" aria-label="Terrain legend">
+            <span><i class="field"></i> Plains</span><span><i class="forest"></i> Forest</span>
+            <span><i class="water"></i> River</span><span><i class="bridge"></i> Bridge</span>
+            <span><i class="village"></i> Village</span>
+          </div>
+        </div>
+        <aside class="input-card" aria-labelledby="input-heading">
+          <h2 id="input-heading">Game input</h2>
+          <p id="runtime">Starting C++ runtime…</p>
+          <output id="last-input" aria-live="polite">No tile selected</output>
+          <p id="input-count">0 inputs received</p>
+          <div class="animation-controls">
+            <h2>Animation preview</h2>
+            <label for="animation-choice">Animation</label>
+            <select id="animation-choice" disabled></select>
+            <label for="animation-unit">Unit sprite</label>
+            <select id="animation-unit" disabled></select>
+            <button id="animation-play" class="secondary" type="button" disabled>Play animation</button>
+            <button id="animation-return" class="secondary" type="button" hidden>Back to game view</button>
+            <p id="animation-status" role="status">Loading sprites and effects…</p>
+          </div>
+          <div class="input-help">
+            <p>Click a tile or use the arrows and Enter.</p>
+            <p><code>x</code> increases right. <code>y</code> increases down. Top-left is <code>(0, 0)</code>.</p>
+            <p><kbd>Esc</kbd> Return home</p>
+          </div>
+        </aside>
+      </div>
+    </section>
+  </main>
+  <footer><span>Stochesia</span><span>Browser playtest</span></footer>
+</body>
+</html>
